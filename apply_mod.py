@@ -28,4 +28,100 @@ replace_once("src/game/client/gameclient.h", "CEffects m_Effects;", "CEffects m_
 replace_once("src/game/client/gameclient.cpp", '#include "components/ghost.h"', '#include "components/ghost.h"\n#include "components/globe_overlay.h"')
 replace_once("src/game/client/gameclient.cpp", "&m_MenuBackground});", "&m_MenuBackground,\n\t\t\t\t\t      &m_GlobeOverlay});")
 replace_once("src/game/client/gameclient.cpp", "&m_Binds.m_SpecialBinds,", "&m_GlobeOverlay,\n\t\t\t\t\t\t  &m_Binds.m_SpecialBinds,")
-print("Step 1 OK")
+print("Step 1 OK")  
+
+  p.m_EndSize = 0.0f;
+  p.m_Rot = random_angle();
+  p.m_Rotspeed = random_float(-pi, pi);
+  p.m_Gravity = 300.0f;
+  p.m_Friction = 0.85f;
+  p.m_FlowAffected = 0.0f;
+  p.m_Collides = false;
+  p.m_UseAlphaFading = true;
+  p.m_StartAlpha = 0.9f * Alpha;
+  p.m_EndAlpha = 0.0f;
+  p.m_Color = ColorRGBA(1.0f, 0.9f, 0.55f, 1.0f);
+  GameClient()->m_Particles.Add(CParticles::GROUP_EXTRA, &p);
+ }
+}
+
+void CEffects::ExplosionShockwave(vec2 Pos, float Alpha)
+{
+ const float Intensity = VfxIntensity();
+ for(int i = 0; i < 24; i++)
+ {
+  CParticle p;
+  p.SetDefault();
+  p.m_Spr = SPRITE_PART_BALL;
+  p.m_Pos = Pos;
+  p.m_Vel = direction(2.0f * pi * i / 24) * (380.0f * Intensity);
+  p.m_LifeSpan = 0.35f;
+  p.m_StartSize = 14.0f;
+  p.m_EndSize = 0.0f;
+  p.m_Friction = 0.88f;
+  p.m_FlowAffected = 0.0f;
+  p.m_Collides = false;
+  p.m_UseAlphaFading = true;
+  p.m_StartAlpha = 0.8f * Alpha;
+  p.m_EndAlpha = 0.0f;
+  p.m_Color = ColorRGBA(1.0f, 0.78f, 0.35f, 1.0f);
+  GameClient()->m_Particles.Add(CParticles::GROUP_EXPLOSIONS, &p);
+ }
+ const int NumSparks = std::clamp((int)(14.0f * Intensity), 4, 28);
+ for(int i = 0; i < NumSparks; i++)
+ {
+  CParticle p;
+  p.SetDefault();
+  p.m_Spr = SPRITE_PART_SPARKLE;
+  p.m_Pos = Pos;
+  p.m_Vel = random_direction() * random_float(200.0f, 700.0f);
+  p.m_LifeSpan = random_float(0.3f, 0.7f);
+  p.m_StartSize = random_float(14.0f, 26.0f);
+  p.m_EndSize = 0.0f;
+  p.m_Rot = random_angle();
+  p.m_Rotspeed = random_float(-pi, pi);
+  p.m_Gravity = 500.0f;
+  p.m_Friction = 0.9f;
+  p.m_FlowAffected = 0.0f;
+  p.m_Collides = false;
+  p.m_UseAlphaFading = true;
+  p.m_StartAlpha = Alpha;
+  p.m_EndAlpha = 0.0f;
+  p.m_Color = ColorRGBA(1.0f, 0.85f, 0.5f, 1.0f);
+  GameClient()->m_Particles.Add(CParticles::GROUP_EXTRA, &p);
+ }
+}
+
+void CEffects::PlayerMotion(int ClientId, vec2 Pos, vec2 Vel, bool InAir, bool Local, const ColorRGBA &BodyColor, float Alpha, bool HookGrabbed, vec2 HookPos)
+{
+ if(!in_range(ClientId, MAX_CLIENTS - 1)  GameClient()->IsWorldPaused()  GameClient()->IsDemoPlaybackPaused())
+  return;
+ if(g_Config.m_ClVfxTrail > 0 && (Local || g_Config.m_ClVfxTrailOthers))
+  TeeTrail(Pos, length(Vel), BodyColor, Alpha);
+ if(g_Config.m_ClVfxLandingDust)
+ {
+  if(m_aWasInAir[ClientId] && !InAir && m_aLastVelY[ClientId] > 6.0f)
+   LandingDust(Pos, m_aLastVelY[ClientId], Alpha);
+  if(InAir)
+   m_aLastVelY[ClientId] = Vel.y;
+  m_aWasInAir[ClientId] = InAir;
+ }
+ if(g_Config.m_ClVfxHookSparks)
+ {
+  if(HookGrabbed && !m_aHookWasGrabbed[ClientId])
+   HookSparks(HookPos, true, Alpha);
+  else if(HookGrabbed && m_Add5hz)
+   HookSparks(HookPos, false, Alpha);
+  m_aHookWasGrabbed[ClientId] = HookGrabbed;
+ }
+}
+
+void CEffects::OnRender()'''
+)
+
+replace_once(
+    "src/game/client/components/players.cpp",
+    "if(ClientId < 0)\n\t\treturn;",
+    "GameClient()->m_Effects.PlayerMotion(ClientId, Position, Vel, InAir, Local, RenderInfo.m_ColorBody, Alpha, Player.m_HookState == HOOK_GRABBED && Player.m_HookedPlayer == -1, vec2(Player.m_HookX, Player.m_HookY));\n\n\tif(ClientId < 0)\n\t\treturn;"
+)
+print("Step 2 OK")
