@@ -11,31 +11,8 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Fix and Apply Patch
-        run: |
-          python -c "
-          txt = open('my.patch', encoding='utf-8').read().replace('\u00a0', ' ')
-          cut = txt.split('diff --git a/CMakeLists.txt')[0]
-          lines = [l if l.startswith(('diff ', 'index ', '--- ', '+++ ', '@@ ', '+', '-', ' ', '\\')) or l == '' else ' ' + l for l in cut.splitlines()]
-          open('clean.patch', 'w', encoding='utf-8').write('\n'.join(lines) + '\n')
-          "
-          git apply --recount --whitespace=nowarn clean.patch
-
-      - name: Add Globe Overlay
-        run: |
-          python -c "
-          def patch_file(path, old, new):
-              s = open(path, encoding='utf-8').read()
-              assert old in s, f'Not found in {path}'
-              open(path, 'w', encoding='utf-8').write(s.replace(old, new, 1))
-
-          patch_file('CMakeLists.txt', 'components/ghost.h', 'components/ghost.h\n    components/globe_overlay.cpp\n    components/globe_overlay.h')
-          patch_file('src/game/client/gameclient.h', '#include \"components/ghost.h\"', '#include \"components/ghost.h\"\n#include \"components/globe_overlay.h\"')
-          patch_file('src/game/client/gameclient.h', 'CEffects m_Effects;', 'CEffects m_Effects;\n\tCGlobeOverlay m_GlobeOverlay;')
-          patch_file('src/game/client/gameclient.cpp', '#include \"components/ghost.h\"', '#include \"components/ghost.h\"\n#include \"components/globe_overlay.h\"')
-          patch_file('src/game/client/gameclient.cpp', '&m_MenuBackground});', '&m_MenuBackground,\n\t\t\t\t\t      &m_GlobeOverlay});')
-          patch_file('src/game/client/gameclient.cpp', '&m_Binds.m_SpecialBinds,', '&m_GlobeOverlay,\n\t\t\t\t\t\t  &m_Binds.m_SpecialBinds,')
-          "
+      - name: Apply Base Mod
+        run: python apply_mod.py
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
