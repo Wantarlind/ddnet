@@ -12,7 +12,9 @@ jobs:
           submodules: recursive
 
       - name: Apply custom patch
-        run: git apply --recount --whitespace=nowarn my.patch
+        run: |
+          python -c "lines = open('my.patch', encoding='utf-8').read().splitlines(); fixed = [l if l.startswith(('diff ', 'index ', '--- ', '+++ ', '@@ ', '+', '-', ' ', '\\')) or l == '' else ' ' + l for l in lines]; open('my.patch', 'w', encoding='utf-8').write('\n'.join(fixed) + '\n')"
+          git apply --recount --whitespace=nowarn my.patch
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
