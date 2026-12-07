@@ -11,9 +11,6 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Apply Base Mod
-        run: python apply_mod.py
-
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
 
