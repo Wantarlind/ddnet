@@ -21,18 +21,18 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Configure CMake
-        run: cmake -B build -A x64 -DCMAKE_BUILD_TYPE=Release -DVULKAN=ON -DAUTOUPDATE=OFF -DCMAKE_RUNTIME_OUTPUT_DIRECTORY_RELEASE=.
+        run: cmake -B build -A x64 -DCMAKE_BUILD_TYPE=Release -DVULKAN=ON -DAUTOUPDATE=OFF
 
       - name: Build DDNet Client
         run: cmake --build build --config Release --target everything
         env:
           CL: /MP
 
+      - name: Package Release
+        run: cpack --config build/CPackConfig.cmake -C Release -G ZIP -B package
+
       - name: Upload DDNet.exe
         uses: actions/upload-artifact@v4
         with:
           name: DDNet-Custom-Win64
-          path: |
-            build/DDNet.exe
-            build/*.dll
-            data/**
+          path: package/*.zip
