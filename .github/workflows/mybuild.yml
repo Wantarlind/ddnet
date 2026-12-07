@@ -12,7 +12,7 @@ jobs:
           submodules: recursive
 
       - name: Apply custom patch
-        run: patch -p1 --recount < my.patch
+        run: git apply --recount --whitespace=nowarn my.patch
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
