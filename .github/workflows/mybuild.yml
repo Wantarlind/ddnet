@@ -11,14 +11,20 @@ jobs:
         with:
           submodules: recursive
 
+      - name: Install Vulkan SDK
+        uses: humbletim/install-vulkan-sdk@v1.2
+        with:
+          version: 1.3.296.0
+          cache: true
+
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
 
       - name: Configure CMake
-        run: cmake -B build -A x64 -DAUTOUPDATE=OFF
+        run: cmake -B build -A x64 -DCMAKE_BUILD_TYPE=Release -DVULKAN=ON -DAUTOUPDATE=OFF -DCMAKE_RUNTIME_OUTPUT_DIRECTORY_RELEASE=.
 
       - name: Build DDNet Client
-        run: cmake --build build --config Release --target DDNet
+        run: cmake --build build --config Release --target everything
         env:
           CL: /MP
 
@@ -27,6 +33,6 @@ jobs:
         with:
           name: DDNet-Custom-Win64
           path: |
-            build/Release/DDNet.exe
-            build/Release/*.dll
+            build/DDNet.exe
+            build/*.dll
             data/**
