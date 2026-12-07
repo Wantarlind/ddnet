@@ -1,0 +1,836 @@
+diff --git a/src/engine/shared/config_variables.h b/src/engine/shared/config_variables.h
+index a714bf6..af1ccbe 100644
+--- a/src/engine/shared/config_variables.h
++++ b/src/engine/shared/config_variables.h
+@@ -239,6 +239,17 @@ MACRO_CONFIG_COL(UiColor, ui_color, 0xE4A046AF, CFGFLAG_CLIENT | CFGFLAG_SAVE |
+ MACRO_CONFIG_INT(UiColorizePing, ui_colorize_ping, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Highlight ping")
+ MACRO_CONFIG_INT(UiColorizeGametype, ui_colorize_gametype, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Highlight gametype")
+ 
++MACRO_CONFIG_INT(UiThemeTint, ui_theme_tint, 35, 0, 100, CFGFLAG_CLIENT | CFGFLAG_SAVE, "How strongly the interface color tints the menu background and tabs in percent (0 for the classic look)")
++MACRO_CONFIG_INT(UiThemeGradient, ui_theme_gradient, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Render a soft gradient in the interface color over the menu background")
++MACRO_CONFIG_INT(UiThemeCycle, ui_theme_cycle, 0, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Slowly cycle the hue of the menu theme over time")
++
++MACRO_CONFIG_INT(ClVfxTrail, cl_vfx_trail, 1, 0, 3, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Tee trail effect (0 = off, 1 = tee color, 2 = rainbow, 3 = speed heat)")
++MACRO_CONFIG_INT(ClVfxTrailOthers, cl_vfx_trail_others, 0, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Also show the tee trail for other players")
++MACRO_CONFIG_INT(ClVfxLandingDust, cl_vfx_landing_dust, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Show dust when a tee lands after a fall")
++MACRO_CONFIG_INT(ClVfxExplosion, cl_vfx_explosion, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Show a shockwave ring and sparks on explosions")
++MACRO_CONFIG_INT(ClVfxHookSparks, cl_vfx_hook_sparks, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Show sparks where the hook attaches to a wall")
++MACRO_CONFIG_INT(ClVfxIntensity, cl_vfx_intensity, 100, 25, 200, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Intensity of the visual effects in percent")
++
+ MACRO_CONFIG_INT(UiCloseWindowAfterChangingSetting, ui_close_window_after_changing_setting, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Close window after changing setting")
+ MACRO_CONFIG_INT(UiUnreadNews, ui_unread_news, 0, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Whether there is unread news")
+ 
+diff --git a/src/game/client/components/effects.cpp b/src/game/client/components/effects.cpp
+index 0d5e92b..d4c1d45 100644
+--- a/src/game/client/components/effects.cpp
++++ b/src/game/client/components/effects.cpp
+@@ -351,6 +351,9 @@ void CEffects::Explosion(vec2 Pos, float Alpha)
+ 	p.m_StartAlpha = Alpha;
+ 	GameClient()->m_Particles.Add(CParticles::GROUP_EXPLOSIONS, &p);
+ 
++	if(g_Config.m_ClVfxExplosion)
++		ExplosionShockwave(Pos, Alpha);
++
+ 	// Nudge position slightly to edge of closest tile so the
+ 	// smoke doesn't get stuck inside the tile.
+ 	if(Collision()->CheckPoint(Pos))
+@@ -409,6 +412,184 @@ void CEffects::HammerHit(vec2 Pos, float Alpha, float Volume)
+ 		GameClient()->m_Sounds.PlayAt(CSounds::CHN_WORLD, SOUND_HAMMER_HIT, Volume, Pos);
+ }
+ 
++float CEffects::VfxIntensity()
++{
++	return g_Config.m_ClVfxIntensity / 100.0f;
++}
++
++ColorRGBA CEffects::TrailColor(int Mode, const ColorRGBA &BodyColor, float Speed) const
++{
++	switch(Mode)
++	{
++	case 2: // rainbow
++		return color_cast<ColorRGBA>(ColorHSLA(std::fmod(Client()->GlobalTime() * 0.35f, 1.0f), 1.0f, 0.6f, 1.0f));
++	case 3: // speed heat, from blue (slow) to red (fast)
++	{
++		const float Heat = std::clamp(Speed / 40.0f, 0.0f, 1.0f);
++		return color_cast<ColorRGBA>(ColorHSLA(0.62f * (1.0f - Heat), 1.0f, 0.55f, 1.0f));
++	}
++	default: // tee color
++		return BodyColor.WithAlpha(1.0f);
++	}
++}
++
++void CEffects::TeeTrail(vec2 Pos, float Speed, const ColorRGBA &BodyColor, float Alpha)
++{
++	// Don't litter the screen while standing still.
++	if(!m_Add50hz || Speed < 3.0f)
++		return;
++
++	const float Intensity = VfxIntensity();
++
++	CParticle p;
++	p.SetDefault();
++	p.m_Spr = SPRITE_PART_BALL;
++	p.m_Pos = Pos;
++	p.m_Vel = vec2(0.0f, 0.0f);
++	p.m_LifeSpan = 0.35f;
++	p.m_StartSize = 26.0f * std::min(Intensity, 1.5f);
++	p.m_EndSize = 0.0f;
++	p.m_Friction = 0.9f;
++	p.m_FlowAffected = 0.0f;
++	p.m_Collides = false;
++	p.m_UseAlphaFading = true;
++	p.m_StartAlpha = std::min(0.45f * Intensity, 0.9f) * Alpha;
++	p.m_EndAlpha = 0.0f;
++	p.m_Color = TrailColor(g_Config.m_ClVfxTrail, BodyColor, Speed);
++	GameClient()->m_Particles.Add(CParticles::GROUP_PROJECTILE_TRAIL, &p);
++}
++
++void CEffects::LandingDust(vec2 Pos, float Impact, float Alpha)
++{
++	const int Count = std::clamp((int)((3.0f + Impact * 0.6f) * VfxIntensity()), 3, 14);
++	for(int i = 0; i < Count; i++)
++	{
++		const float Side = i % 2 == 0 ? 1.0f : -1.0f;
++
++		CParticle p;
++		p.SetDefault();
++		p.m_Spr = SPRITE_PART_SMOKE;
++		p.m_Pos = Pos + vec2(Side * random_float(2.0f, 12.0f), 14.0f);
++		p.m_Vel = vec2(Side * random_float(60.0f, 220.0f), -random_float(10.0f, 70.0f));
++		p.m_LifeSpan = random_float(0.35f, 0.7f);
++		p.m_StartSize = random_float(14.0f, 24.0f);
++		p.m_EndSize = 0.0f;
++		p.m_Friction = 0.75f;
++		p.m_Gravity = random_float(-150.0f);
++		p.m_Color = ColorRGBA(0.8f, 0.78f, 0.72f, Alpha * 0.8f);
++		p.m_StartAlpha = p.m_Color.a;
++		GameClient()->m_Particles.Add(CParticles::GROUP_GENERAL, &p);
++	}
++}
++
++void CEffects::HookSparks(vec2 Pos, bool Burst, float Alpha)
++{
++	const int Count = Burst ? std::clamp((int)(8.0f * VfxIntensity()), 4, 16) : 1;
++	for(int i = 0; i < Count; i++)
++	{
++		CParticle p;
++		p.SetDefault();
++		p.m_Spr = SPRITE_PART_SPARKLE;
++		p.m_Pos = Pos;
++		p.m_Vel = random_direction() * random_float(60.0f, Burst ? 320.0f : 120.0f);
++		p.m_LifeSpan = random_float(0.3f, 0.6f);
++		p.m_StartSize = random_float(10.0f, 18.0f);
++		p.m_EndSize = 0.0f;
++		p.m_Rot = random_angle();
++		p.m_Rotspeed = random_float(-pi, pi);
++		p.m_Gravity = 300.0f;
++		p.m_Friction = 0.85f;
++		p.m_FlowAffected = 0.0f;
++		p.m_Collides = false;
++		p.m_UseAlphaFading = true;
++		p.m_StartAlpha = 0.9f * Alpha;
++		p.m_EndAlpha = 0.0f;
++		p.m_Color = ColorRGBA(1.0f, 0.9f, 0.55f, 1.0f);
++		GameClient()->m_Particles.Add(CParticles::GROUP_EXTRA, &p);
++	}
++}
++
++void CEffects::ExplosionShockwave(vec2 Pos, float Alpha)
++{
++	const float Intensity = VfxIntensity();
++
++	// expanding ring
++	const int NumRingParticles = 24;
++	for(int i = 0; i < NumRingParticles; i++)
++	{
++		CParticle p;
++		p.SetDefault();
++		p.m_Spr = SPRITE_PART_BALL;
++		p.m_Pos = Pos;
++		p.m_Vel = direction(2.0f * pi * i / NumRingParticles) * (380.0f * Intensity);
++		p.m_LifeSpan = 0.35f;
++		p.m_StartSize = 14.0f;
++		p.m_EndSize = 0.0f;
++		p.m_Friction = 0.88f;
++		p.m_FlowAffected = 0.0f;
++		p.m_Collides = false;
++		p.m_UseAlphaFading = true;
++		p.m_StartAlpha = 0.8f * Alpha;
++		p.m_EndAlpha = 0.0f;
++		p.m_Color = ColorRGBA(1.0f, 0.78f, 0.35f, 1.0f);
++		GameClient()->m_Particles.Add(CParticles::GROUP_EXPLOSIONS, &p);
++	}
++
++	// sparks
++	const int NumSparks = std::clamp((int)(14.0f * Intensity), 4, 28);
++	for(int i = 0; i < NumSparks; i++)
++	{
++		CParticle p;
++		p.SetDefault();
++		p.m_Spr = SPRITE_PART_SPARKLE;
++		p.m_Pos = Pos;
++		p.m_Vel = random_direction() * random_float(200.0f, 700.0f);
++		p.m_LifeSpan = random_float(0.3f, 0.7f);
++		p.m_StartSize = random_float(14.0f, 26.0f);
++		p.m_EndSize = 0.0f;
++		p.m_Rot = random_angle();
++		p.m_Rotspeed = random_float(-pi, pi);
++		p.m_Gravity = 500.0f;
++		p.m_Friction = 0.9f;
++		p.m_FlowAffected = 0.0f;
++		p.m_Collides = false;
++		p.m_UseAlphaFading = true;
++		p.m_StartAlpha = Alpha;
++		p.m_EndAlpha = 0.0f;
++		p.m_Color = ColorRGBA(1.0f, 0.85f, 0.5f, 1.0f);
++		GameClient()->m_Particles.Add(CParticles::GROUP_EXTRA, &p);
++	}
++}
++
++void CEffects::PlayerMotion(int ClientId, vec2 Pos, vec2 Vel, bool InAir, bool Local, const ColorRGBA &BodyColor, float Alpha, bool HookGrabbed, vec2 HookPos)
++{
++	if(!in_range(ClientId, MAX_CLIENTS - 1))
++		return;
++	if(GameClient()->IsWorldPaused() || GameClient()->IsDemoPlaybackPaused())
++		return;
++
++	if(g_Config.m_ClVfxTrail > 0 && (Local || g_Config.m_ClVfxTrailOthers))
++		TeeTrail(Pos, length(Vel), BodyColor, Alpha);
++
++	if(g_Config.m_ClVfxLandingDust)
++	{
++		if(m_aWasInAir[ClientId] && !InAir && m_aLastVelY[ClientId] > 6.0f)
++			LandingDust(Pos, m_aLastVelY[ClientId], Alpha);
++		if(InAir)
++			m_aLastVelY[ClientId] = Vel.y;
++		m_aWasInAir[ClientId] = InAir;
++	}
++
++	if(g_Config.m_ClVfxHookSparks)
++	{
++		if(HookGrabbed && !m_aHookWasGrabbed[ClientId])
++			HookSparks(HookPos, true, Alpha);
++		else if(HookGrabbed && m_Add5hz)
++			HookSparks(HookPos, false, Alpha);
++		m_aHookWasGrabbed[ClientId] = HookGrabbed;
++	}
++}
++
+ void CEffects::OnRender()
+ {
+ 	const float Speed = GameClient()->GetAnimationPlaybackSpeed();
+diff --git a/src/game/client/components/effects.h b/src/game/client/components/effects.h
+index 9f1d5b5..e737fd3 100644
+--- a/src/game/client/components/effects.h
++++ b/src/game/client/components/effects.h
+@@ -3,13 +3,28 @@
+ #ifndef GAME_CLIENT_COMPONENTS_EFFECTS_H
+ #define GAME_CLIENT_COMPONENTS_EFFECTS_H
+ 
++#include <base/color.h>
+ #include <base/vmath.h>
+ 
++#include <engine/shared/protocol.h>
++
+ #include <game/client/component.h>
+ 
+ class CEffects : public CComponent
+ {
+ private:
++	// Purely cosmetic per-tee state used by PlayerMotion().
++	bool m_aWasInAir[MAX_CLIENTS] = {};
++	float m_aLastVelY[MAX_CLIENTS] = {};
++	bool m_aHookWasGrabbed[MAX_CLIENTS] = {};
++
++	static float VfxIntensity();
++	ColorRGBA TrailColor(int Mode, const ColorRGBA &BodyColor, float Speed) const;
++	void TeeTrail(vec2 Pos, float Speed, const ColorRGBA &BodyColor, float Alpha);
++	void LandingDust(vec2 Pos, float Impact, float Alpha);
++	void HookSparks(vec2 Pos, bool Burst, float Alpha);
++	void ExplosionShockwave(vec2 Pos, float Alpha);
++
+ 	bool m_Add5hz;
+ 	int64_t m_LastUpdate5hz = 0;
+ 
+@@ -41,6 +56,10 @@ public:
+ 	void SparkleTrail(vec2 Pos, float Alpha);
+ 	void Confetti(vec2 Pos, float Alpha);
+ 
++	// Called once per rendered tee. Spawns the cosmetic trail, landing dust and hook sparks.
++	// Pos and Vel are the render position and velocity in pixels (per tick) of the tee.
++	void PlayerMotion(int ClientId, vec2 Pos, vec2 Vel, bool InAir, bool Local, const ColorRGBA &BodyColor, float Alpha, bool HookGrabbed, vec2 HookPos);
++
+ 	void Update();
+ };
+ #endif
+diff --git a/src/game/client/components/menus.cpp b/src/game/client/components/menus.cpp
+index f054d26..7af6441 100644
+--- a/src/game/client/components/menus.cpp
++++ b/src/game/client/components/menus.cpp
+@@ -716,6 +716,7 @@ void CMenus::RenderLoadingDirect(const char *pCaption, const char *pContent, std
+ 	{
+ 		RenderBackground();
+ 	}
++	RenderThemeOverlay();
+ 
+ 	m_LoadingState.m_LastRender = Now;
+ 
+@@ -1028,6 +1029,7 @@ void CMenus::Render()
+ 		{
+ 			RenderBackground();
+ 		}
++		RenderThemeOverlay();
+ 		ms_ColorTabbarInactive = ms_ColorTabbarInactiveOutgame;
+ 		ms_ColorTabbarActive = ms_ColorTabbarActiveOutgame;
+ 		ms_ColorTabbarHover = ms_ColorTabbarHoverOutgame;
+@@ -2433,8 +2435,11 @@ void CMenus::UpdateColors()
+ {
+ 	ms_GuiColor = color_cast<ColorRGBA>(ColorHSLA(g_Config.m_UiColor, true));
+ 
+-	ms_ColorTabbarInactiveOutgame = ColorRGBA(0.0f, 0.0f, 0.0f, 0.25f);
+-	ms_ColorTabbarActiveOutgame = ColorRGBA(0.0f, 0.0f, 0.0f, 0.5f);
++	// With ui_theme_tint at 0 these are the classic black tabs. Higher values blend in the theme color.
++	const float ThemeTint = g_Config.m_UiThemeTint / 100.0f;
++	const ColorRGBA Theme = ThemeColor();
++	ms_ColorTabbarInactiveOutgame = ColorRGBA(Theme.r * 0.45f * ThemeTint, Theme.g * 0.45f * ThemeTint, Theme.b * 0.45f * ThemeTint, 0.25f);
++	ms_ColorTabbarActiveOutgame = ColorRGBA(Theme.r * 0.2f * ThemeTint, Theme.g * 0.2f * ThemeTint, Theme.b * 0.2f * ThemeTint, 0.5f);
+ 	ms_ColorTabbarHoverOutgame = ColorRGBA(1.0f, 1.0f, 1.0f, 0.25f);
+ 
+ 	const float ColorIngameScaleI = 0.5f;
+@@ -2455,6 +2460,47 @@ void CMenus::UpdateColors()
+ 	ms_ColorTabbarHoverIngame = ColorRGBA(1.0f, 1.0f, 1.0f, 0.75f);
+ }
+ 
++ColorRGBA CMenus::ThemeColor() const
++{
++	ColorHSLA Hsla(g_Config.m_UiColor, true);
++	if(g_Config.m_UiThemeCycle)
++		Hsla.h = std::fmod(Hsla.h + Client()->GlobalTime() * 0.02f, 1.0f);
++	return color_cast<ColorRGBA>(Hsla);
++}
++
++void CMenus::RenderThemeOverlay()
++{
++	const float Tint = g_Config.m_UiThemeTint / 100.0f;
++	if(Tint <= 0.0f)
++		return;
++
++	const float ScreenHeight = 300.0f;
++	const float ScreenWidth = ScreenHeight * Graphics()->ScreenAspect();
++	Graphics()->MapScreenToSize(ScreenWidth, ScreenHeight);
++
++	const ColorRGBA Theme = ThemeColor();
++	const float Strength = 0.6f * Tint;
++
++	Graphics()->TextureClear();
++	Graphics()->QuadsBegin();
++	if(g_Config.m_UiThemeGradient)
++	{
++		const ColorRGBA Top = Theme.WithAlpha(Strength);
++		const ColorRGBA Bottom = ColorRGBA(Theme.r * 0.35f, Theme.g * 0.35f, Theme.b * 0.35f, Strength);
++		Graphics()->SetColor4(Top, Top, Bottom, Bottom);
++	}
++	else
++	{
++		Graphics()->SetColor(Theme.WithAlpha(Strength));
++	}
++	const IGraphics::CQuadItem OverlayQuadItem = IGraphics::CQuadItem(0, 0, ScreenWidth, ScreenHeight);
++	Graphics()->QuadsDrawTL(&OverlayQuadItem, 1);
++	Graphics()->QuadsEnd();
++
++	// restore screen
++	Ui()->MapScreen();
++}
++
+ void CMenus::RenderBackground()
+ {
+ 	const float ScreenHeight = 300.0f;
+diff --git a/src/game/client/components/menus.h b/src/game/client/components/menus.h
+index 479b8bc..311a2ac 100644
+--- a/src/game/client/components/menus.h
++++ b/src/game/client/components/menus.h
+@@ -654,6 +654,11 @@ protected:
+ 	void SetNeedSendInfo();
+ 	void UpdateColors();
+ 
++	// Interface color, optionally with a slowly cycling hue (ui_theme_cycle).
++	ColorRGBA ThemeColor() const;
++	// Tinted gradient drawn over the menu background (ui_theme_tint, ui_theme_gradient).
++	void RenderThemeOverlay();
++
+ 	IGraphics::CTextureHandle m_TextureBlob;
+ 
+ public:
+diff --git a/src/game/client/components/menus_settings_appearance.cpp b/src/game/client/components/menus_settings_appearance.cpp
+index 9736d21..4ab6563 100644
+--- a/src/game/client/components/menus_settings_appearance.cpp
++++ b/src/game/client/components/menus_settings_appearance.cpp
+@@ -31,7 +31,8 @@ enum
+ 	APPEARANCE_TAB_HOOK_COLLISION = 3,
+ 	APPEARANCE_TAB_INFO_MESSAGES = 4,
+ 	APPEARANCE_TAB_LASER = 5,
+-	NUMBER_OF_APPEARANCE_TABS = 6,
++	APPEARANCE_TAB_VISUAL_FX = 6,
++	NUMBER_OF_APPEARANCE_TABS = 7,
+ };
+ 
+ void CMenus::RenderSettingsAppearance(CUIRect MainView)
+@@ -50,7 +51,8 @@ void CMenus::RenderSettingsAppearance(CUIRect MainView)
+ 		Localize("Name Plate"),
+ 		Localize("Hook Collisions"),
+ 		Localize("Info Messages"),
+-		Localize("Laser")};
++		Localize("Laser"),
++		Localize("Visual FX")};
+ 
+ 	for(int Tab = APPEARANCE_TAB_HUD; Tab < NUMBER_OF_APPEARANCE_TABS; ++Tab)
+ 	{
+@@ -913,6 +915,86 @@ void CMenus::RenderSettingsAppearance(CUIRect MainView)
+ 		RightView.HSplitTop(2 * MarginSmall, nullptr, &RightView);
+ 		DoLaserPreview(&LaserPreview, LaserDraggerOutlineColor, LaserDraggerInnerColor, LASERTYPE_DRAGGER);
+ 	}
++	else if(s_CurTab == APPEARANCE_TAB_VISUAL_FX)
++	{
++		MainView.VSplitMid(&LeftView, &RightView, MarginBetweenViews);
++
++		// ***** Effects ***** //
++		Ui()->DoLabel_AutoLineSize(Localize("Effects"), HeadlineFontSize,
++			TEXTALIGN_ML, &LeftView, HeadlineHeight);
++		LeftView.HSplitTop(MarginSmall, nullptr, &LeftView);
++
++		Ui()->DoLabel_AutoLineSize(Localize("Tee trail"), 14.0f, TEXTALIGN_ML, &LeftView, LineSize);
++		const char *apTrailModes[] = {Localize("Off"), Localize("Tee color"), Localize("Rainbow"), Localize("Speed")};
++		static CButtonContainer s_aTrailModeIds[std::size(apTrailModes)];
++		LeftView.HSplitTop(LineSize, &Button, &LeftView);
++		LeftView.HSplitTop(MarginSmall, nullptr, &LeftView);
++		const float TrailModeWidth = Button.w / (float)std::size(apTrailModes);
++		for(int Mode = 0; Mode < (int)std::size(apTrailModes); ++Mode)
++		{
++			CUIRect ModeButton;
++			Button.VSplitLeft(TrailModeWidth, &ModeButton, &Button);
++			const int Corners = Mode == 0 ? IGraphics::CORNER_L : (Mode == (int)std::size(apTrailModes) - 1 ? IGraphics::CORNER_R : IGraphics::CORNER_NONE);
++			if(DoButton_MenuTab(&s_aTrailModeIds[Mode], apTrailModes[Mode], g_Config.m_ClVfxTrail == Mode, &ModeButton, Corners, nullptr, nullptr, nullptr, nullptr, 4.0f))
++			{
++				g_Config.m_ClVfxTrail = Mode;
++			}
++		}
++
++		DoButton_CheckBoxAutoVMarginAndSet(&g_Config.m_ClVfxTrailOthers, Localize("Show trail for other players"), &g_Config.m_ClVfxTrailOthers, &LeftView, LineSize);
++		DoButton_CheckBoxAutoVMarginAndSet(&g_Config.m_ClVfxLandingDust, Localize("Landing dust"), &g_Config.m_ClVfxLandingDust, &LeftView, LineSize);
++		DoButton_CheckBoxAutoVMarginAndSet(&g_Config.m_ClVfxExplosion, Localize("Explosion shockwave and sparks"), &g_Config.m_ClVfxExplosion, &LeftView, LineSize);
++		DoButton_CheckBoxAutoVMarginAndSet(&g_Config.m_ClVfxHookSparks, Localize("Hook attach sparks"), &g_Config.m_ClVfxHookSparks, &LeftView, LineSize);
++
++		LeftView.HSplitTop(LineSize, &Button, &LeftView);
++		Ui()->DoScrollbarOption(&g_Config.m_ClVfxIntensity, &g_Config.m_ClVfxIntensity, &Button, Localize("Effect intensity"), 25, 200, &CUi::ms_LinearScrollbarScale, 0u, "%");
++
++		// ***** Menu theme ***** //
++		Ui()->DoLabel_AutoLineSize(Localize("Menu theme"), HeadlineFontSize,
++			TEXTALIGN_ML, &RightView, HeadlineHeight);
++		RightView.HSplitTop(MarginSmall, nullptr, &RightView);
++
++		struct SThemePreset
++		{
++			const char *m_pName;
++			unsigned m_Color;
++		};
++		const SThemePreset aThemePresets[] = {
++			{Localize("Classic"), 0xE4A046AFU},
++			{Localize("Ocean"), 0xE48CA078U},
++			{Localize("Sunset"), 0xE40CD080U},
++			{Localize("Forest"), 0xE4558066U},
++			{Localize("Neon"), 0xE4CDFF70U},
++			{Localize("Mono"), 0xE4000070U}};
++		static CButtonContainer s_aThemePresetIds[std::size(aThemePresets)];
++		const size_t NumPresetsPerRow = 3;
++		for(size_t FirstInRow = 0; FirstInRow < std::size(aThemePresets); FirstInRow += NumPresetsPerRow)
++		{
++			CUIRect PresetRow;
++			RightView.HSplitTop(LineSize, &PresetRow, &RightView);
++			RightView.HSplitTop(MarginSmall, nullptr, &RightView);
++			const float PresetWidth = PresetRow.w / (float)NumPresetsPerRow;
++			for(size_t i = FirstInRow; i < std::min(FirstInRow + NumPresetsPerRow, std::size(aThemePresets)); ++i)
++			{
++				CUIRect PresetButton, PresetButtonInner;
++				PresetRow.VSplitLeft(PresetWidth, &PresetButton, &PresetRow);
++				PresetButton.VMargin(2.0f, &PresetButtonInner);
++				const ColorRGBA PresetColor = color_cast<ColorRGBA>(ColorHSLA(aThemePresets[i].m_Color, true)).WithAlpha(0.7f);
++				if(DoButton_Menu(&s_aThemePresetIds[i], aThemePresets[i].m_pName, g_Config.m_UiColor == aThemePresets[i].m_Color, &PresetButtonInner, BUTTONFLAG_LEFT, nullptr, IGraphics::CORNER_ALL, 5.0f, 0.0f, PresetColor))
++				{
++					g_Config.m_UiColor = aThemePresets[i].m_Color;
++				}
++			}
++		}
++
++		static CButtonContainer s_ThemeUiColorResetId;
++		DoLine_ColorPicker(&s_ThemeUiColorResetId, ColorPickerLineSize, ColorPickerLabelSize, ColorPickerLineSpacing, &RightView, Localize("UI Color"), &g_Config.m_UiColor, color_cast<ColorRGBA>(ColorHSLA(0xE4A046AFU, true)), false, nullptr, true);
++
++		RightView.HSplitTop(LineSize, &Button, &RightView);
++		Ui()->DoScrollbarOption(&g_Config.m_UiThemeTint, &g_Config.m_UiThemeTint, &Button, Localize("Menu tint"), 0, 100, &CUi::ms_LinearScrollbarScale, 0u, "%");
++		DoButton_CheckBoxAutoVMarginAndSet(&g_Config.m_UiThemeGradient, Localize("Gradient overlay"), &g_Config.m_UiThemeGradient, &RightView, LineSize);
++		DoButton_CheckBoxAutoVMarginAndSet(&g_Config.m_UiThemeCycle, Localize("Cycle theme color"), &g_Config.m_UiThemeCycle, &RightView, LineSize);
++	}
+ }
+ 
+ void CMenus::DoLaserPreview(const CUIRect *pRect, const ColorHSLA LaserOutlineColor, const ColorHSLA LaserInnerColor, const int LaserType)
+diff --git a/src/game/client/components/players.cpp b/src/game/client/components/players.cpp
+index da966c6..09fbe9a 100644
+--- a/src/game/client/components/players.cpp
++++ b/src/game/client/components/players.cpp
+@@ -877,7 +877,13 @@ void CPlayers::RenderPlayer(
+ 		GameClient()->m_Effects.SparkleTrail(BodyPos, Alpha);
+ 	}
+ 
++	// purely cosmetic: trail, landing dust and hook sparks
++	GameClient()->m_Effects.PlayerMotion(
++		ClientId, Position, Vel, InAir, Local, RenderInfo.m_ColorBody, Alpha,
++		Player.m_HookState == HOOK_GRABBED && Player.m_HookedPlayer == -1,
++		vec2(Player.m_HookX, Player.m_HookY));
++
+ 	if(ClientId < 0)
+ 		return;
+ 
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 0000000..0000000 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -2432,7 +2432,9 @@ if(CLIENT)
+     components/freezebars.h
+     components/ghost.cpp
+     components/ghost.h
++    components/globe_overlay.cpp
++    components/globe_overlay.h
+     components/hud.cpp
+     components/hud.h
+     components/important_alert.cpp
+     components/important_alert.h
+diff --git a/src/game/client/gameclient.h b/src/game/client/gameclient.h
+index 0000000..0000000 100644
+--- a/src/game/client/gameclient.h
++++ b/src/game/client/gameclient.h
+@@ -40,6 +40,7 @@
+ #include "components/flow.h"
+ #include "components/freezebars.h"
+ #include "components/ghost.h"
++#include "components/globe_overlay.h"
+ #include "components/hud.h"
+ #include "components/important_alert.h"
+ #include "components/infomessages.h"
+@@ -155,6 +156,7 @@ public:
+ 	CDebugHud m_DebugHud;
+ 	CControls m_Controls;
+ 	CEffects m_Effects;
++	CGlobeOverlay m_GlobeOverlay;
+ 	CScoreboard m_Scoreboard;
+ 	CStatboard m_Statboard;
+ 	CSounds m_Sounds;
+diff --git a/src/game/client/gameclient.cpp b/src/game/client/gameclient.cpp
+index 0000000..0000000 100644
+--- a/src/game/client/gameclient.cpp
++++ b/src/game/client/gameclient.cpp
+@@ -11,7 +11,8 @@
+ #include "components/countryflags.h"
+ #include "components/damageind.h"
+ #include "components/debughud.h"
+ #include "components/effects.h"
+ #include "components/emoticon.h"
+ #include "components/freezebars.h"
+ #include "components/ghost.h"
++#include "components/globe_overlay.h"
+@@ -156,8 +157,10 @@
+ 					      &m_Tooltips,
+ 					      &m_KeyBinder,
+ 					      &m_GameConsole,
+-					      &m_MenuBackground});
++					      &m_MenuBackground,
++					      &m_GlobeOverlay});
+ 	// build the input stack
+ 	m_vpInput.insert(m_vpInput.end(), {&m_KeyBinder, // this will take over all input when we want to bind a key
++						  &m_GlobeOverlay,
+ 						  &m_Binds.m_SpecialBinds,
+ 						  &m_GameConsole,
+diff --git a/src/game/client/components/globe_overlay.h b/src/game/client/components/globe_overlay.h
+new file mode 100644
+--- /dev/null
++++ b/src/game/client/components/globe_overlay.h
+@@ -0,0 +1,22 @@
++#ifndef GAME_CLIENT_COMPONENTS_GLOBE_OVERLAY_H
++#define GAME_CLIENT_COMPONENTS_GLOBE_OVERLAY_H
++
++#include <game/client/component.h>
++
++class CGlobeOverlay : public CComponent
++{
++	bool m_Active = false;
++	bool m_Dragging = false;
++	float m_Yaw = 0.0f;
++	float m_Pitch = 0.16f;
++
++public:
++	int Sizeof() const override { return sizeof(*this); }
++	void OnReset() override;
++	void OnRelease() override;
++	bool OnInput(const IInput::CEvent &Event) override;
++	bool OnCursorMove(float x, float y, IInput::ECursorType CursorType) override;
++	void OnRender() override;
++};
++
++#endif
+diff --git a/src/game/client/components/globe_overlay.cpp b/src/game/client/components/globe_overlay.cpp
+new file mode 100644
+--- /dev/null
++++ b/src/game/client/components/globe_overlay.cpp
+@@ -0,0 +1,253 @@
++#include "globe_overlay.h"
++
++#include <engine/client/keyboard.h>
++#include <engine/graphics.h>
++
++#include <game/client/gameclient.h>
++
++#include <algorithm>
++#include <cmath>
++#include <vector>
++
++namespace
++{
++constexpr float PI = 3.14159265358979323846f;
++constexpr int GLOBE_LINE_GROUPS = 4;
++
++enum ELineGroup
++{
++	LINE_BACK_LEFT = 0,
++	LINE_BACK_RIGHT,
++	LINE_FRONT_LEFT,
++	LINE_FRONT_RIGHT,
++};
++
++struct SGlobeVertex
++{
++	vec2 m_ScreenPos;
++	float m_RotatedX;
++	float m_Depth;
++};
++
++SGlobeVertex ProjectSpherePoint(float Longitude, float Latitude, float Yaw, float Pitch, float CenterX, float CenterY, float Radius)
++{
++	const float CosLatitude = std::cos(Latitude);
++	const float X = CosLatitude * std::cos(Longitude);
++	const float Y = std::sin(Latitude);
++	const float Z = CosLatitude * std::sin(Longitude);
++
++	// Rotate around the vertical axis, then tilt around the horizontal axis.
++	const float RotatedX = X * std::cos(Yaw) - Z * std::sin(Yaw);
++	const float RotatedZ = X * std::sin(Yaw) + Z * std::cos(Yaw);
++	const float RotatedY = Y * std::cos(Pitch) - RotatedZ * std::sin(Pitch);
++	const float Depth = Y * std::sin(Pitch) + RotatedZ * std::cos(Pitch);
++
++	// A very small perspective term makes the wireframe feel dimensional without being a solid 3D model.
++	const float Perspective = 1.0f + Depth * 0.075f;
++	return {{CenterX + RotatedX * Radius * Perspective, CenterY - RotatedY * Radius * Perspective}, RotatedX, Depth};
++}
++
++int GetLineGroup(const SGlobeVertex &A, const SGlobeVertex &B)
++{
++	const bool Left = (A.m_RotatedX + B.m_RotatedX) < 0.0f;
++	const bool Front = (A.m_Depth + B.m_Depth) >= 0.0f;
++	if(Front)
++		return Left ? LINE_FRONT_LEFT : LINE_FRONT_RIGHT;
++	return Left ? LINE_BACK_LEFT : LINE_BACK_RIGHT;
++}
++
++void AddGlobeSegment(std::vector<IGraphics::CLineItem> (&avLines)[GLOBE_LINE_GROUPS], const SGlobeVertex &A, const SGlobeVertex &B)
++{
++	avLines[GetLineGroup(A, B)].emplace_back(A.m_ScreenPos, B.m_ScreenPos);
++}
++
++void DrawLineGroup(IGraphics *pGraphics, const std::vector<IGraphics::CLineItem> (&avLines)[GLOBE_LINE_GROUPS], int Group, ColorRGBA Color, float OffsetX = 0.0f, float OffsetY = 0.0f)
++{
++	if(avLines[Group].empty())
++		return;
++
++	if(OffsetX == 0.0f && OffsetY == 0.0f)
++	{
++		pGraphics->SetColor(Color);
++		pGraphics->LinesDraw(avLines[Group].data(), avLines[Group].size());
++		return;
++	}
++
++	std::vector<IGraphics::CLineItem> vOffsetLines;
++	vOffsetLines.reserve(avLines[Group].size());
++	for(const IGraphics::CLineItem &Line : avLines[Group])
++		vOffsetLines.emplace_back(Line.m_X0 + OffsetX, Line.m_Y0 + OffsetY, Line.m_X1 + OffsetX, Line.m_Y1 + OffsetY);
++	pGraphics->SetColor(Color);
++	pGraphics->LinesDraw(vOffsetLines.data(), vOffsetLines.size());
++}
++} // namespace
++
++void CGlobeOverlay::OnReset()
++{
++	m_Dragging = false;
++}
++
++void CGlobeOverlay::OnRelease()
++{
++	m_Dragging = false;
++}
++
++bool CGlobeOverlay::OnInput(const IInput::CEvent &Event)
++{
++	const bool Press = (Event.m_Flags & IInput::FLAG_PRESS) != 0;
++	const bool Release = (Event.m_Flags & IInput::FLAG_RELEASE) != 0;
++
++	if(Event.m_Key == KEY_9 && Press && (Event.m_Flags & IInput::FLAG_REPEAT) == 0)
++	{
++		const bool Ctrl = Input()->KeyIsPressed(KEY_LCTRL) || Input()->KeyIsPressed(KEY_RCTRL);
++		const bool Shift = Input()->KeyIsPressed(KEY_LSHIFT) || Input()->KeyIsPressed(KEY_RSHIFT);
++		if(Ctrl && Shift && !GameClient()->m_Chat.IsActive() && !GameClient()->m_GameConsole.IsActive())
++		{
++			m_Active = !m_Active;
++			m_Dragging = false;
++			return true;
++		}
++	}
++
++	if(m_Active && Event.m_Key == KEY_MOUSE_1)
++	{
++		if(Press)
++		{
++			m_Dragging = true;
++			return true;
++		}
++		if(Release)
++		{
++			m_Dragging = false;
++			return true;
++		}
++	}
++
++	return false;
++}
++
++bool CGlobeOverlay::OnCursorMove(float x, float y, IInput::ECursorType CursorType)
++{
++	if(!m_Active)
++		return false;
++
++	if(m_Dragging && CursorType == IInput::CURSOR_MOUSE)
++	{
++		m_Yaw += x * 0.008f;
++		m_Pitch = std::clamp(m_Pitch + y * 0.008f, -1.25f, 1.25f);
++	}
++
++	// While the overlay is open, don't let the same mouse movement move the in-game aim point.
++	return true;
++}
++
++void CGlobeOverlay::OnRender()
++{
++	if(!m_Active)
++		return;
++
++	Ui()->MapScreen();
++	const float ScreenHeight = 600.0f;
++	const float ScreenWidth = ScreenHeight * Graphics()->ScreenAspect();
++	const float CenterX = ScreenWidth * 0.5f;
++	const float CenterY = ScreenHeight * 0.5f;
++	const float Radius = std::min(ScreenHeight * 0.345f, ScreenWidth * 0.31f);
++
++	// Deep blue translucent overlay: the actual game stays behind it, but becomes very dark.
++	Graphics()->BlendNormal();
++	Graphics()->TextureClear();
++	Graphics()->QuadsBegin();
++	const ColorRGBA TopLeft(0.006f, 0.018f, 0.060f, 0.91f);
++	const ColorRGBA TopRight(0.005f, 0.050f, 0.085f, 0.91f);
++	const ColorRGBA BottomLeft(0.008f, 0.006f, 0.030f, 0.93f);
++	const ColorRGBA BottomRight(0.004f, 0.012f, 0.045f, 0.93f);
++	Graphics()->SetColor4(TopLeft, TopRight, BottomLeft, BottomRight);
++	const IGraphics::CQuadItem Background(0.0f, 0.0f, ScreenWidth, ScreenHeight);
++	Graphics()->QuadsDrawTL(&Background, 1);
++	Graphics()->QuadsEnd();
++
++	// A restrained, deterministic star field keeps the background from looking flat.
++	Graphics()->BlendAdditive();
++	Graphics()->TextureClear();
++	Graphics()->QuadsBegin();
++	for(int i = 0; i < 92; ++i)
++	{
++		const float X = std::fmod((float)i * 0.6180339887f + 0.137f, 1.0f) * ScreenWidth;
++		const float Y = std::fmod((float)i * 0.7548776662f + 0.293f, 1.0f) * ScreenHeight;
++		const float Size = i % 13 == 0 ? 2.2f : (i % 4 == 0 ? 1.4f : 0.8f);
++		const float Alpha = i % 7 == 0 ? 0.65f : 0.28f;
++		Graphics()->SetColor(ColorRGBA(0.18f, 0.72f, 1.0f, Alpha));
++		const IGraphics::CQuadItem Star(X, Y, Size, Size);
++		Graphics()->QuadsDrawTL(&Star, 1);
++	}
++	Graphics()->QuadsEnd();
++	Graphics()->BlendNormal();
++
++	std::vector<IGraphics::CLineItem> avLines[GLOBE_LINE_GROUPS];
++	for(auto &vLines : avLines)
++		vLines.reserve(512);
++
++	// Meridians.
++	constexpr int MERIDIANS = 16;
++	constexpr int MERIDIAN_STEPS = 64;
++	for(int Meridian = 0; Meridian < MERIDIANS; ++Meridian)
++	{
++		const float Longitude = 2.0f * PI * Meridian / MERIDIANS;
++		SGlobeVertex Previous = ProjectSpherePoint(Longitude, -PI * 0.5f, m_Yaw, m_Pitch, CenterX, CenterY, Radius);
++		for(int Step = 1; Step <= MERIDIAN_STEPS; ++Step)
++		{
++			const float Latitude = -PI * 0.5f + PI * Step / MERIDIAN_STEPS;
++			const SGlobeVertex Current = ProjectSpherePoint(Longitude, Latitude, m_Yaw, m_Pitch, CenterX, CenterY, Radius);
++			AddGlobeSegment(avLines, Previous, Current);
++			Previous = Current;
++		}
++	}
++
++	// Latitudes, including a slightly denser equatorial band.
++	constexpr int LATITUDE_BANDS = 9;
++	constexpr int LATITUDE_STEPS = 72;
++	for(int Band = 1; Band <= LATITUDE_BANDS; ++Band)
++	{
++		const float Latitude = -PI * 0.5f + PI * Band / (LATITUDE_BANDS + 1);
++		SGlobeVertex Previous = ProjectSpherePoint(0.0f, Latitude, m_Yaw, m_Pitch, CenterX, CenterY, Radius);
++		for(int Step = 1; Step <= LATITUDE_STEPS; ++Step)
++		{
++			const float Longitude = 2.0f * PI * Step / LATITUDE_STEPS;
++			const SGlobeVertex Current = ProjectSpherePoint(Longitude, Latitude, m_Yaw, m_Pitch, CenterX, CenterY, Radius);
++			AddGlobeSegment(avLines, Previous, Current);
++			Previous = Current;
++		}
++	}
++
++	const ColorRGBA BackLeft(0.62f, 0.20f, 0.78f, 0.42f);
++	const ColorRGBA BackRight(0.14f, 0.38f, 0.80f, 0.42f);
++	const ColorRGBA FrontLeft(1.00f, 0.24f, 0.86f, 0.94f);
++	const ColorRGBA FrontRight(0.18f, 0.66f, 1.00f, 0.94f);
++	const ColorRGBA aGlowColors[GLOBE_LINE_GROUPS] = {
++		ColorRGBA(0.68f, 0.22f, 1.00f, 0.11f),
++		ColorRGBA(0.14f, 0.50f, 1.00f, 0.11f),
++		ColorRGBA(1.00f, 0.16f, 0.82f, 0.17f),
++		ColorRGBA(0.08f, 0.64f, 1.00f, 0.17f)};
++	const ColorRGBA aCoreColors[GLOBE_LINE_GROUPS] = {BackLeft, BackRight, FrontLeft, FrontRight};
++
++	// Two additive offset passes create a soft neon halo around the thin wireframe.
++	Graphics()->BlendAdditive();
++	Graphics()->LinesBegin();
++	for(int Group = 0; Group < GLOBE_LINE_GROUPS; ++Group)
++	{
++		DrawLineGroup(Graphics(), avLines, Group, aGlowColors[Group], -1.0f, 0.0f);
++		DrawLineGroup(Graphics(), avLines, Group, aGlowColors[Group], 1.0f, 0.0f);
++		DrawLineGroup(Graphics(), avLines, Group, aGlowColors[Group], 0.0f, -1.0f);
++		DrawLineGroup(Graphics(), avLines, Group, aGlowColors[Group], 0.0f, 1.0f);
++	}
++	Graphics()->LinesEnd();
++	Graphics()->BlendNormal();
++
++	Graphics()->LinesBegin();
++	for(int Group = 0; Group < GLOBE_LINE_GROUPS; ++Group)
++		DrawLineGroup(Graphics(), avLines, Group, aCoreColors[Group]);
++	Graphics()->LinesEnd();
++
++	// Restore the normal UI coordinate mapping for any component rendered after us.
++	Ui()->MapScreen();
++}
