@@ -11,6 +11,16 @@ jobs:
         with:
           submodules: recursive
 
+      - name: Apply mod
+        shell: bash
+        run: |
+          git apply --verbose --whitespace=nowarn my.patch
+          python apply_mod.py
+          test -f src/game/client/components/globe_overlay.cpp
+          grep -q "&m_GlobeOverlay" src/game/client/gameclient.cpp
+          grep -q "PlayerMotion" src/game/client/components/players.cpp
+          echo "Mod applied: globe, effects and theme are in the source"
+
       - name: Install Vulkan SDK
         uses: humbletim/install-vulkan-sdk@v1.2
         with:

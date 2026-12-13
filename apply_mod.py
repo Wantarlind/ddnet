@@ -1,46 +1,41 @@
-import zlib, base64
+"""Applies the parts of the mod that are inserted by text search (robust against line shifts).
+Fails loudly if any anchor is missing, so a green build always contains the globe."""
+import sys
 
 def replace_once(path, old, new):
-    text = open(path, encoding="utf-8").read()
-    assert old in text, f"Target not found in {path}"
-    open(path, "w", encoding="utf-8").write(text.replace(old, new, 1))
+    with open(path, encoding="utf-8", newline="") as f:
+        text = f.read()
+    crlf = "\r\n" in text
+    if crlf:
+        text = text.replace("\r\n", "\n")
+    if text.count(old) != 1:
+        sys.exit(f"ERROR: anchor found {text.count(old)} times (need exactly 1) in {path}:\n{old}")
+    text = text.replace(old, new, 1)
+    if crlf:
+        text = text.replace("\n", "\r\n")
+    with open(path, "w", encoding="utf-8", newline="") as f:
+        f.write(text)
 
-# Все изменения зашиты в компактные безопасные строки без переносов
-patches = [
-    ("src/engine/shared/config_variables.h", 'MACRO_CONFIG_INT(UiColorizeGametype, ui_colorize_gametype, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Highlight gametype")', 'MACRO_CONFIG_INT(UiColorizeGametype, ui_colorize_gametype, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Highlight gametype")\n\nMACRO_CONFIG_INT(UiThemeTint, ui_theme_tint, 35, 0, 100, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Tint")\nMACRO_CONFIG_INT(UiThemeGradient, ui_theme_gradient, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Gradient")\nMACRO_CONFIG_INT(UiThemeCycle, ui_theme_cycle, 0, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Cycle")\nMACRO_CONFIG_INT(ClVfxTrail, cl_vfx_trail, 1, 0, 3, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Trail")\nMACRO_CONFIG_INT(ClVfxTrailOthers, cl_vfx_trail_others, 0, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Trail others")\nMACRO_CONFIG_INT(ClVfxLandingDust, cl_vfx_landing_dust, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Dust")\nMACRO_CONFIG_INT(ClVfxExplosion, cl_vfx_explosion, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Explosion")\nMACRO_CONFIG_INT(ClVfxHookSparks, cl_vfx_hook_sparks, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Hook sparks")\nMACRO_CONFIG_INT(ClVfxIntensity, cl_vfx_intensity, 100, 25, 200, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Intensity")'),
-    ("CMakeLists.txt", "components/ghost.h", "components/ghost.h\n    components/globe_overlay.cpp\n    components/globe_overlay.h"),
-    ("src/game/client/gameclient.h", '#include "components/ghost.h"', '#include "components/ghost.h"\n#include "components/globe_overlay.h"'),
-    ("src/game/client/gameclient.h", "CEffects m_Effects;", "CEffects m_Effects;\n\tCGlobeOverlay m_GlobeOverlay;"),
-    ("src/game/client/gameclient.cpp", '#include "components/ghost.h"', '#include "components/ghost.h"\n#include "components/globe_overlay.h"'),
-    ("src/game/client/gameclient.cpp", "&m_MenuBackground});", "&m_MenuBackground,\n\t\t\t\t\t      &m_GlobeOverlay});"),
-    ("src/game/client/gameclient.cpp", "&m_Binds.m_SpecialBinds,", "&m_GlobeOverlay,\n\t\t\t\t\t\t  &m_Binds.m_SpecialBinds,"),
-]
+GC = "src/game/client/gameclient.cpp"
 
-for p, o, n in patches:
-    replace_once(p, o, n)
-print("STEP 1 CLEAN OK")
+# include
+replace_once(GC, '#include "components/ghost.h"\n',
+             '#include "components/ghost.h"\n#include "components/globe_overlay.h"\n')
+# render stack (last = drawn on top)
+replace_once(GC, "&m_MenuBackground});",
+             "&m_MenuBackground,\n\t\t\t\t\t      &m_GlobeOverlay});")
+# input stack (before special binds so Ctrl+Shift+9 is seen first)
+replace_once(GC, "&m_KeyBinder, // this will take over all input when we want to bind a key\n",
+             "&m_KeyBinder, // this will take over all input when we want to bind a key\n\t\t\t\t\t\t  &m_GlobeOverlay,\n")
 
-
-i < 24; i++) { CParticle p; p.SetDefault(); p.m_Spr = SPRITE_PART_BALL; p.m_Pos = Pos; p.m_Vel = direction(2.0f * pi * i / 24) * (380.0f * Intensity); p.m_LifeSpan = 0.35f; p.m_StartSize = 14.0f; p.m_EndSize = 0.0f; p.m_Friction = 0.88f; p.m_FlowAffected = 0.0f; p.m_Collides = false; p.m_UseAlphaFading = true; p.m_StartAlpha = 0.8f * Alpha; p.m_EndAlpha = 0.0f; p.m_Color = ColorRGBA(1.0f, 0.78f, 0.35f, 1.0f); GameClient()->m_Particles.Add(CParticles::GROUP_EXPLOSIONS, &p); } const int NumSparks = std::clamp((int)(14.0f * Intensity), 4, 28); for(int i = 0; i < NumSparks; i++) { CParticle p; p.SetDefault(); p.m_Spr = SPRITE_PART_SPARKLE; p.m_Pos = Pos; p.m_Vel = random_direction() * random_float(200.0f, 700.0f); p.m_LifeSpan = random_float(0.3f, 0.7f); p.m_StartSize = random_float(14.0f, 26.0f); p.m_EndSize = 0.0f; p.m_Rot = random_angle(); p.m_Rotspeed = random_float(-pi, pi); p.m_Gravity = 500.0f; p.m_Friction = 0.9f; p.m_FlowAffected = 0.0f; p.m_Collides = false; p.m_UseAlphaFading = true; p.m_StartAlpha = Alpha; p.m_EndAlpha = 0.0f; p.m_Color = ColorRGBA(1.0f, 0.85f, 0.5f, 1.0f); GameClient()->m_Particles.Add(CParticles::GROUP_EXTRA, &p); } }\nvoid CEffects::PlayerMotion(int ClientId, vec2 Pos, vec2 Vel, bool InAir, bool Local, const ColorRGBA &BodyColor, float Alpha, bool HookGrabbed, vec2 HookPos) { if(!in_range(ClientId, MAX_CLIENTS - 1)  GameClient()->IsWorldPaused()  GameClient()->IsDemoPlaybackPaused()) return; if(g_Config.m_ClVfxTrail > 0 && (Local || g_Config.m_ClVfxTrailOthers)) TeeTrail(Pos, length(Vel), BodyColor, Alpha); if(g_Config.m_ClVfxLandingDust) { if(m_aWasInAir[ClientId] && !InAir && m_aLastVelY[ClientId] > 6.0f) LandingDust(Pos, m_aLastVelY[ClientId], Alpha); if(InAir) m_aLastVelY[ClientId] = Vel.y; m_aWasInAir[ClientId] = InAir; } if(g_Config.m_ClVfxHookSparks) { if(HookGrabbed && !m_aHookWasGrabbed[ClientId]) HookSparks(HookPos, true, Alpha); else if(HookGrabbed && m_Add5hz) HookSparks(HookPos, false, Alpha); m_aHookWasGrabbed[ClientId] = HookGrabbed; } }\nvoid CEffects::OnRender()"),
-    ("src/game/client/components/players.cpp", "if(ClientId < 0)\n\t\treturn;", "GameClient()->m_Effects.PlayerMotion(ClientId, Position, Vel, InAir, Local, RenderInfo.m_ColorBody, Alpha, Player.m_HookState == HOOK_GRABBED && Player.m_HookedPlayer == -1, vec2(Player.m_HookX, Player.m_HookY));\n\n\tif(ClientId < 0)\n\t\treturn;"),
-]
-
-for p, o, n in patches_part2:
-    replace_once(p, o, n)
-print("STEP 2 CLEAN OK")
-
-
-g_Config.m_ClVfxTrail == Mode, &ModeButton, Corners, nullptr, nullptr, nullptr, nullptr, 4.0f)) g_Config.m_ClVfxTrail = Mode; }\n\t\tDoButton_CheckBoxAutoVMarginAndSet(&g_Config.m_ClVfxTrailOthers, Localize("Show trail for other players"), &g_Config.m_ClVfxTrailOthers, &LeftView, LineSize);\n\t\tDoButton_CheckBoxAutoVMarginAndSet(&g_Config.m_ClVfxLandingDust, Localize("Landing dust"), &g_Config.m_ClVfxLandingDust, &LeftView, LineSize);\n\t\tDoButton_CheckBoxAutoVMarginAndSet(&g_Config.m_ClVfxExplosion, Localize("Explosion shockwave and sparks"), &g_Config.m_ClVfxExplosion, &LeftView, LineSize);\n\t\tDoButton_CheckBoxAutoVMarginAndSet(&g_Config.m_ClVfxHookSparks, Localize("Hook attach sparks"), &g_Config.m_ClVfxHookSparks, &LeftView, LineSize);\n\t\tLeftView.HSplitTop(LineSize, &Button, &LeftView);\n\t\tUi()->DoScrollbarOption(&g_Config.m_ClVfxIntensity, &g_Config.m_ClVfxIntensity, &Button, Localize("Effect intensity"), 25, 200, &CUi::ms_LinearScrollbarScale, 0u, "%");\n\t\tUi()->DoLabel_AutoLineSize(Localize("Menu theme"), HeadlineFontSize, TEXTALIGN_ML, &RightView, HeadlineHeight);\n\t\tRightView.HSplitTop(MarginSmall, nullptr, &RightView);\n\t\tstruct SThemePreset { const char *m_pName; unsigned m_Color; };\n\t\tconst SThemePreset aThemePresets[] = {{Localize("Classic"), 0xE4A046AFU}, {Localize("Ocean"), 0xE48CA078U}, {Localize("Sunset"), 0xE40CD080U}, {Localize("Forest"), 0xE4558066U}, {Localize("Neon"), 0xE4CDFF70U}, {Localize("Mono"), 0xE4000070U}};\n\t\tstatic CButtonContainer s_aThemePresetIds[std::size(aThemePresets)];\n\t\tfor(size_t FirstInRow = 0; FirstInRow < std::size(aThemePresets); FirstInRow += 3) { CUIRect PresetRow; RightView.HSplitTop(LineSize, &PresetRow, &RightView); RightView.HSplitTop(MarginSmall, nullptr, &RightView); const float PresetWidth = PresetRow.w / 3.0f; for(size_t i = FirstInRow; i < std::min(FirstInRow + 3, std::size(aThemePresets)); ++i) { CUIRect PresetButton, PresetButtonInner; PresetRow.VSplitLeft(PresetWidth, &PresetButton, &PresetRow); PresetButton.VMargin(2.0f, &PresetButtonInner); const ColorRGBA PresetColor = color_cast<ColorRGBA>(ColorHSLA(aThemePresets[i].m_Color, true)).WithAlpha(0.7f); if(DoButton_Menu(&s_aThemePresetIds[i], aThemePresets[i].m_pName, g_Config.m_UiColor == aThemePresets[i].m_Color, &PresetButtonInner, BUTTONFLAG_LEFT, nullptr, IGraphics::CORNER_ALL, 5.0f, 0.0f, PresetColor)) g_Config.m_UiColor = aThemePresets[i].m_Color; } }\n\t\tstatic CButtonContainer s_ThemeUiColorResetId;\n\t\tDoLine_ColorPicker(&s_ThemeUiColorResetId, ColorPickerLineSize, ColorPickerLabelSize, ColorPickerLineSpacing, &RightView, Localize("UI Color"), &g_Config.m_UiColor, color_cast<ColorRGBA>(ColorHSLA(0xE4A046AFU, true)), false, nullptr, true);\n\t\tRightView.HSplitTop(LineSize, &Button, &RightView);\n\t\tUi()->DoScrollbarOption(&g_Config.m_UiThemeTint, &g_Config.m_UiThemeTint, &Button, Localize("Menu tint"), 0, 100, &CUi::ms_LinearScrollbarScale, 0u, "%");\n\t\tDoButton_CheckBoxAutoVMarginAndSet(&g_Config.m_UiThemeGradient, Localize("Gradient overlay"), &g_Config.m_UiThemeGradient, &RightView, LineSize);\n\t\tDoButton_CheckBoxAutoVMarginAndSet(&g_Config.m_UiThemeCycle, Localize("Cycle theme color"), &g_Config.m_UiThemeCycle, &RightView, LineSize);\n\t}'),
-]
-
-for p, o, n in patches_part3:
-    replace_once(p, o, n)
-
-open("src/game/client/components/globe_overlay.h", "w", encoding="utf-8").write('#ifndef GAME_CLIENT_COMPONENTS_GLOBE_OVERLAY_H\n#define GAME_CLIENT_COMPONENTS_GLOBE_OVERLAY_H\n#include <game/client/component.h>\nclass CGlobeOverlay : public CComponent\n{\n\tbool m_Active = false;\n\tbool m_Dragging = false;\n\tfloat m_Yaw = 0.0f;\n\tfloat m_Pitch = 0.16f;\npublic:\n\tint Sizeof() const override { return sizeof(*this); }\n\tvoid OnReset() override { m_Dragging = false; }\n\tvoid OnRelease() override { m_Dragging = false; }\n\tbool OnInput(const IInput::CEvent &Event) override;\n\tbool OnCursorMove(float x, float y, IInput::ECursorType CursorType) override;\n\tvoid OnRender() override;\n};\n#endif\n')
-print("PART 3A OK")
-
-
-std::vector<IGraphics::CLineItem> avLines[GLOBE_LINE_GROUPS]; for(int M = 0; M < 16; ++M) { const float Lon = 2.0f * PI * M / 16; SGlobeVertex Prev = ProjectSpherePoint(Lon, -PI * 0.5f, m_Yaw, m_Pitch, CX, CY, R); for(int S = 1; S <= 64; ++S) { SGlobeVertex Cur = ProjectSpherePoint(Lon, -PI * 0.5f + PI * S / 64, m_Yaw, m_Pitch, CX, CY, R); AddGlobeSegment(avLines, Prev, Cur); Prev = Cur; } } for(int B = 1; B <= 9; ++B) { const float Lat = -PI * 0.5f + PI * B / 10; SGlobeVertex Prev = ProjectSpherePoint(0.0f, Lat, m_Yaw, m_Pitch, CX, CY, R); for(int S = 1; S <= 72; ++S) { SGlobeVertex Cur = ProjectSpherePoint(2.0f * PI * S / 72, Lat, m_Yaw, m_Pitch, CX, CY, R); AddGlobeSegment(avLines, Prev, Cur); Prev = Cur; } } const ColorRGBA aGlow[4] = {ColorRGBA(0.68f, 0.22f, 1.0f, 0.11f), ColorRGBA(0.14f, 0.50f, 1.0f, 0.11f), ColorRGBA(1.0f, 0.16f, 0.82f, 0.17f), ColorRGBA(0.08f, 0.64f, 1.0f, 0.17f)}; const ColorRGBA aCore[4] = {ColorRGBA(0.62f, 0.20f, 0.78f, 0.42f), ColorRGBA(0.14f, 0.38f, 0.80f, 0.42f), ColorRGBA(1.0f, 0.24f, 0.86f, 0.94f), ColorRGBA(0.18f, 0.66f, 1.0f, 0.94f)}; Graphics()->BlendAdditive(); Graphics()->LinesBegin(); for(int G = 0; G < 4; ++G) { DrawLineGroup(Graphics(), avLines, G, aGlow[G], -1, 0); DrawLineGroup(Graphics(), avLines, G, aGlow[G], 1, 0); DrawLineGroup(Graphics(), avLines, G, aGlow[G], 0, -1); DrawLineGroup(Graphics(), avLines, G, aGlow[G], 0, 1); } Graphics()->LinesEnd(); Graphics()->BlendNormal(); Graphics()->LinesBegin(); for(int G = 0; G < 4; ++G) DrawLineGroup(Graphics(), avLines, G, aCore[G]); Graphics()->LinesEnd(); Ui()->MapScreen(); }\n'
-
-open("src/game/client/components/globe_overlay.cpp", "w", encoding="utf-8").write(g_cpp_1 + g_cpp_2)
-print("PART 3B OK - ALL DONE!")
+# tee effects hook in players.cpp
+replace_once("src/game/client/components/players.cpp",
+             "\t\tGameClient()->m_Effects.SparkleTrail(BodyPos, Alpha);\n\t}\n\n\tif(ClientId < 0)\n\t\treturn;\n",
+             "\t\tGameClient()->m_Effects.SparkleTrail(BodyPos, Alpha);\n\t}\n\n"
+             "\t// purely cosmetic: trail, landing dust and hook sparks\n"
+             "\tGameClient()->m_Effects.PlayerMotion(\n"
+             "\t\tClientId, Position, Vel, InAir, Local, RenderInfo.m_ColorBody, Alpha,\n"
+             "\t\tPlayer.m_HookState == HOOK_GRABBED && Player.m_HookedPlayer == -1,\n"
+             "\t\tvec2(Player.m_HookX, Player.m_HookY));\n\n"
+             "\tif(ClientId < 0)\n\t\treturn;\n")
+print("apply_mod.py: all anchors found and applied")
