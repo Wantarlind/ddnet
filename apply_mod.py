@@ -46,22 +46,32 @@ replace_once("src/engine/shared/config_variables.h",
              'MACRO_CONFIG_INT(ClVfxVignette, cl_vfx_vignette, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Breathing edge glow in the interface color")\n'
              'MACRO_CONFIG_INT(ClVfxSpeedLines, cl_vfx_speed_lines, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Speed streaks on the screen while moving fast")\n'
              'MACRO_CONFIG_INT(ClVfxMotes, cl_vfx_motes, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Slowly drifting glowing particles on the screen")\n'
-             'MACRO_CONFIG_STR(ClLauncherUrl, cl_launcher_url, 256, "https://www.google.com", CFGFLAG_CLIENT | CFGFLAG_SAVE, "Page opened by the in-game quick launcher (http/https only)")\n')
+             'MACRO_CONFIG_STR(ClLauncherUrl, cl_launcher_url, 256, "https://www.google.com", CFGFLAG_CLIENT | CFGFLAG_SAVE, "Page opened by the in-game quick launcher (http/https only)")\n'
+             'MACRO_CONFIG_STR(ClBrowserUrl, cl_browser_url, 256, "https://www.youtube.com", CFGFLAG_CLIENT | CFGFLAG_SAVE, "Home page of the in-game mini browser window (http/https only)")\n')
 # build system
 replace_once("CMakeLists.txt",
              "components/globe_overlay.h\n",
              "components/globe_overlay.h\n    components/browser_launcher.cpp\n    components/browser_launcher.h\n"
-             "    components/screen_fx.cpp\n    components/screen_fx.h\n")
+             "    components/screen_fx.cpp\n    components/screen_fx.h\n    components/browser_window.cpp\n    components/browser_window.h\n")
+# WebView2 (Windows only, the SDK is downloaded by the CI workflow into ./webview2)
+replace_once("CMakeLists.txt",
+             "  target_link_libraries(game-client ${LIBS_CLIENT})\n",
+             "  target_link_libraries(game-client ${LIBS_CLIENT})\n"
+             "  if(WIN32 AND EXISTS \"${PROJECT_SOURCE_DIR}/webview2/build/native/include/WebView2.h\")\n"
+             "    target_include_directories(game-client PRIVATE \"${PROJECT_SOURCE_DIR}/webview2/build/native/include\")\n"
+             "    target_link_libraries(game-client \"${PROJECT_SOURCE_DIR}/webview2/build/native/x64/WebView2LoaderStatic.lib\" advapi32 ole32 shell32 shlwapi user32 version)\n"
+             "    target_compile_definitions(game-client PRIVATE DDNET_HAS_WEBVIEW2)\n"
+             "  endif()\n")
 # members
 replace_once("src/game/client/gameclient.h",
              '#include "components/globe_overlay.h"\n',
-             '#include "components/globe_overlay.h"\n#include "components/browser_launcher.h"\n#include "components/screen_fx.h"\n')
+             '#include "components/globe_overlay.h"\n#include "components/browser_launcher.h"\n#include "components/browser_window.h"\n#include "components/screen_fx.h"\n')
 replace_once("src/game/client/gameclient.h",
              "\tCGlobeOverlay m_GlobeOverlay;\n",
-             "\tCGlobeOverlay m_GlobeOverlay;\n\tCBrowserLauncher m_BrowserLauncher;\n\tCScreenFx m_ScreenFx;\n")
+             "\tCGlobeOverlay m_GlobeOverlay;\n\tCBrowserLauncher m_BrowserLauncher;\n\tCBrowserWindow m_BrowserWindow;\n\tCScreenFx m_ScreenFx;\n")
 # render stack: screen effects below the HUD, the launcher panel on top of everything
 replace_once(GC, "&m_Hud,", "&m_ScreenFx,\n\t\t\t\t\t      &m_Hud,")
 # input stack (must run before the render-stack edit below, which also contains "&m_GlobeOverlay,"): right behind the globe overlay, before special binds
-replace_once(GC, "&m_GlobeOverlay,\n", "&m_GlobeOverlay,\n\t\t\t\t\t\t  &m_BrowserLauncher,\n")
-replace_once(GC, "&m_GlobeOverlay});", "&m_GlobeOverlay,\n\t\t\t\t\t      &m_BrowserLauncher});")
+replace_once(GC, "&m_GlobeOverlay,\n", "&m_GlobeOverlay,\n\t\t\t\t\t\t  &m_BrowserLauncher,\n\t\t\t\t\t\t  &m_BrowserWindow,\n")
+replace_once(GC, "&m_GlobeOverlay});", "&m_GlobeOverlay,\n\t\t\t\t\t      &m_BrowserWindow,\n\t\t\t\t\t      &m_BrowserLauncher});")
 print("apply_mod.py: all anchors found and applied")

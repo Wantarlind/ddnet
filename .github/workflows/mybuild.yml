@@ -11,6 +11,16 @@ jobs:
         with:
           submodules: recursive
 
+      - name: Download WebView2 SDK
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $version = "1.0.4370.26"
+          Invoke-WebRequest "https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2/$version" -OutFile wv2.zip
+          Expand-Archive wv2.zip -DestinationPath webview2
+          if (!(Test-Path webview2/build/native/include/WebView2.h)) { throw "WebView2.h missing in SDK package" }
+          if (!(Test-Path webview2/build/native/x64/WebView2LoaderStatic.lib)) { throw "WebView2LoaderStatic.lib missing in SDK package" }
+
       - name: Apply mod
         shell: bash
         run: |
@@ -22,6 +32,8 @@ jobs:
           grep -q "&m_BrowserLauncher" src/game/client/gameclient.cpp
           grep -q "&m_ScreenFx" src/game/client/gameclient.cpp
           grep -q "cl_launcher_url" src/engine/shared/config_variables.h
+          grep -q "&m_BrowserWindow" src/game/client/gameclient.cpp
+          grep -q "DDNET_HAS_WEBVIEW2" CMakeLists.txt
           echo "Mod applied: globe, effects, theme, launcher and screen fx are in the source"
 
       - name: Install Vulkan SDK

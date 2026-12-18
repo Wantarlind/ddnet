@@ -20,7 +20,7 @@
 namespace
 {
 constexpr float PANEL_W = 380.0f;
-constexpr float PANEL_H = 318.0f;
+constexpr float PANEL_H = 354.0f;
 
 const char *LinkUrl(int Action)
 {
@@ -166,6 +166,10 @@ void CBrowserLauncher::RunAction(int Action)
 	case ACTION_DEFAULT_BROWSER:
 		OpenDefaultBrowser(g_Config.m_ClLauncherUrl);
 		break;
+	case ACTION_MINI_BROWSER:
+		m_Active = false;
+		GameClient()->m_BrowserWindow.Open(nullptr);
+		break;
 	case ACTION_LINK_GOOGLE:
 	case ACTION_LINK_YOUTUBE:
 	case ACTION_LINK_GITHUB:
@@ -204,17 +208,18 @@ void CBrowserLauncher::LayoutButtons(std::vector<SButton> &vButtons) const
 	vButtons.push_back({InnerX, PanelY + 48.0f, InnerW, 30.0f, ACTION_FIREFOX, "Open Firefox"});
 	vButtons.push_back({InnerX, PanelY + 84.0f, InnerW, 30.0f, ACTION_FIREFOX_PRIVATE, "Firefox - private window"});
 	vButtons.push_back({InnerX, PanelY + 120.0f, InnerW, 30.0f, ACTION_DEFAULT_BROWSER, "Default browser"});
+	vButtons.push_back({InnerX, PanelY + 156.0f, InnerW, 30.0f, ACTION_MINI_BROWSER, "Mini browser window (in game)"});
 
 	const float QuickW = (InnerW - 3.0f * 6.0f) / 4.0f;
 	const int aQuick[4] = {ACTION_LINK_GOOGLE, ACTION_LINK_YOUTUBE, ACTION_LINK_GITHUB, ACTION_LINK_DDNET};
 	const char *apQuick[4] = {"Google", "YouTube", "GitHub", "DDNet"};
 	for(int i = 0; i < 4; ++i)
-		vButtons.push_back({InnerX + i * (QuickW + 6.0f), PanelY + 176.0f, QuickW, 26.0f, aQuick[i], apQuick[i]});
+		vButtons.push_back({InnerX + i * (QuickW + 6.0f), PanelY + 212.0f, QuickW, 26.0f, aQuick[i], apQuick[i]});
 
 	const float ToggleW = (InnerW - 2.0f * 6.0f) / 3.0f;
 	const int aToggle[3] = {ACTION_TOGGLE_VIGNETTE, ACTION_TOGGLE_SPEEDLINES, ACTION_TOGGLE_MOTES};
 	for(int i = 0; i < 3; ++i)
-		vButtons.push_back({InnerX + i * (ToggleW + 6.0f), PanelY + 230.0f, ToggleW, 26.0f, aToggle[i], nullptr});
+		vButtons.push_back({InnerX + i * (ToggleW + 6.0f), PanelY + 266.0f, ToggleW, 26.0f, aToggle[i], nullptr});
 }
 
 int CBrowserLauncher::HitTest(const std::vector<SButton> &vButtons) const
@@ -327,8 +332,8 @@ void CBrowserLauncher::OnRender()
 	TextRender()->TextColor(1.0f, 1.0f, 1.0f, 1.0f);
 	TextRender()->Text(PanelX + 20.0f, PanelY + 14.0f, 18.0f, "Quick Launcher", -1.0f);
 	TextRender()->TextColor(1.0f, 1.0f, 1.0f, 0.55f);
-	TextRender()->Text(PanelX + 20.0f, PanelY + 160.0f, 10.0f, "Quick links (opened in Firefox)", -1.0f);
-	TextRender()->Text(PanelX + 20.0f, PanelY + 214.0f, 10.0f, "Visual effects", -1.0f);
+	TextRender()->Text(PanelX + 20.0f, PanelY + 196.0f, 10.0f, "Quick links (opened in Firefox)", -1.0f);
+	TextRender()->Text(PanelX + 20.0f, PanelY + 250.0f, 10.0f, "Visual effects", -1.0f);
 
 	for(const SButton &Button : vButtons)
 	{
@@ -381,10 +386,10 @@ void CBrowserLauncher::OnRender()
 	{
 		const float Alpha = StatusAge < 3.5f ? 1.0f : (5.0f - StatusAge) / 1.5f;
 		TextRender()->TextColor(Theme.r * 0.5f + 0.5f, Theme.g * 0.5f + 0.5f, Theme.b * 0.5f + 0.5f, Alpha);
-		TextRender()->Text(PanelX + 20.0f, PanelY + 272.0f, 11.0f, m_aStatus, PANEL_W - 40.0f);
+		TextRender()->Text(PanelX + 20.0f, PanelY + 308.0f, 11.0f, m_aStatus, PANEL_W - 40.0f);
 	}
 	TextRender()->TextColor(1.0f, 1.0f, 1.0f, 0.45f);
-	TextRender()->Text(PanelX + 20.0f, PanelY + 296.0f, 9.0f, "Ctrl+Shift+8 or Esc closes  |  console: firefox [url]", PANEL_W - 40.0f);
+	TextRender()->Text(PanelX + 20.0f, PanelY + 332.0f, 9.0f, "Ctrl+Shift+8 / Esc closes | Ctrl+Shift+7 mini browser", PANEL_W - 40.0f);
 	TextRender()->TextColor(1.0f, 1.0f, 1.0f, 1.0f);
 
 	// Own cursor, since the game cursor is not drawn while a component captures the mouse.
