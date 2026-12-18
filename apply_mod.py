@@ -52,7 +52,7 @@ replace_once("src/engine/shared/config_variables.h",
 replace_once("CMakeLists.txt",
              "components/globe_overlay.h\n",
              "components/globe_overlay.h\n    components/browser_launcher.cpp\n    components/browser_launcher.h\n"
-             "    components/screen_fx.cpp\n    components/screen_fx.h\n    components/browser_window.cpp\n    components/browser_window.h\n")
+             "    components/screen_fx.cpp\n    components/screen_fx.h\n    components/browser_window.cpp\n    components/browser_window.h\n    components/webview_host.cpp\n    components/webview_host.h\n")
 # WebView2 (Windows only, the SDK is downloaded by the CI workflow into ./webview2)
 replace_once("CMakeLists.txt",
              "  target_link_libraries(game-client ${LIBS_CLIENT})\n",

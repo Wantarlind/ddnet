@@ -7,14 +7,15 @@
 
 #include <game/client/component.h>
 
+#include "webview_host.h"
+
 // A small floating browser window inside the game (Windows, Microsoft Edge WebView2).
 // The window frame with macOS-style traffic lights is drawn by the game, the page itself
 // is a WebView2 child window of the game window placed inside that frame.
 // Toggle with Ctrl+Shift+7 or the console command `browser_window [url]`.
 class CBrowserWindow : public CComponent
 {
-	struct SImpl;
-	SImpl *m_pImpl = nullptr;
+	CWebViewHost m_WebView;
 
 	enum EHit
 	{
@@ -75,7 +76,6 @@ class CBrowserWindow : public CComponent
 	void ToggleMaximize();
 	void ToggleShade();
 	void UpdateMouse();
-	void EnsureWebView();
 	void UpdateWebViewBounds();
 	void Navigate(const char *pUrl);
 

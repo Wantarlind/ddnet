@@ -18,17 +18,6 @@
 #include <cmath>
 #include <cstdlib>
 
-#if defined(CONF_FAMILY_WINDOWS) && defined(DDNET_HAS_WEBVIEW2)
-#define DDNET_BROWSER_WINDOW_ENABLED 1
-#include <objbase.h>
-#include <windows.h>
-#include <wrl.h>
-
-#include <WebView2.h>
-
-#include <string>
-#endif
-
 namespace
 {
 constexpr float BORDER = 5.0f;
@@ -43,273 +32,16 @@ ColorRGBA ThemeColor()
 }
 } // namespace
 
-#if defined(DDNET_BROWSER_WINDOW_ENABLED)
-
-using Microsoft::WRL::Callback;
-using Microsoft::WRL::ComPtr;
-
-struct CBrowserWindow::SImpl
-{
-	HWND m_Parent = nullptr;
-	ComPtr<ICoreWebView2Environment> m_Environment;
-	ComPtr<ICoreWebView2Controller> m_Controller;
-	ComPtr<ICoreWebView2> m_View;
-	bool m_Creating = false;
-	bool m_Ready = false;
-	bool m_Failed = false;
-	bool m_Shutdown = false;
-	bool m_WebFullscreen = false;
-	bool m_VisibleSet = true;
-	std::wstring m_PendingUrl;
-	char m_aTitle[128] = "";
-	char m_aError[160] = "";
-	RECT m_LastBounds = {0, 0, 0, 0};
-};
-
-namespace
-{
-std::wstring Widen(const char *pText)
-{
-	const int Length = MultiByteToWideChar(CP_UTF8, 0, pText, -1, nullptr, 0);
-	if(Length <= 1)
-		return std::wstring();
-	std::wstring Result(Length, L'\0');
-	MultiByteToWideChar(CP_UTF8, 0, pText, -1, Result.data(), Length);
-	Result.resize(Length - 1);
-	return Result;
-}
-
-void Narrow(const wchar_t *pText, char *pBuffer, int BufferSize)
-{
-	if(pText == nullptr || WideCharToMultiByte(CP_UTF8, 0, pText, -1, pBuffer, BufferSize, nullptr, nullptr) == 0)
-		pBuffer[0] = '\0';
-	pBuffer[BufferSize - 1] = '\0';
-}
-
-HWND FindGameWindow()
-{
-	HWND Window = GetActiveWindow();
-	if(Window == nullptr)
-		Window = GetForegroundWindow();
-	DWORD ProcessId = 0;
-	if(Window != nullptr)
-		GetWindowThreadProcessId(Window, &ProcessId);
-	if(Window == nullptr || ProcessId != GetCurrentProcessId())
-	{
-		Window = nullptr;
-		EnumThreadWindows(
-			GetCurrentThreadId(), [](HWND Candidate, LPARAM Param) -> BOOL {
-				if(IsWindowVisible(Candidate) && GetParent(Candidate) == nullptr)
-				{
-					*reinterpret_cast<HWND *>(Param) = Candidate;
-					return FALSE;
-				}
-				return TRUE;
-			},
-			reinterpret_cast<LPARAM>(&Window));
-	}
-	return Window;
-}
-} // namespace
-
-void CBrowserWindow::EnsureWebView()
-{
-	if(m_pImpl == nullptr)
-		m_pImpl = new SImpl();
-	SImpl *pImpl = m_pImpl;
-	if(pImpl->m_Creating || pImpl->m_Ready || pImpl->m_Failed || pImpl->m_Shutdown)
-		return;
-
-	pImpl->m_Parent = FindGameWindow();
-	if(pImpl->m_Parent == nullptr)
-	{
-		pImpl->m_Failed = true;
-		str_copy(pImpl->m_aError, "Could not find the game window");
-		return;
-	}
-
-	// Children must not be painted over by the game's own rendering.
-	const LONG_PTR Style = GetWindowLongPtrW(pImpl->m_Parent, GWL_STYLE);
-	if((Style & WS_CLIPCHILDREN) == 0)
-	{
-		SetWindowLongPtrW(pImpl->m_Parent, GWL_STYLE, Style | WS_CLIPCHILDREN);
-		SetWindowPos(pImpl->m_Parent, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
-	}
-
-	std::wstring UserDataFolder;
-	if(const wchar_t *pLocalAppData = _wgetenv(L"LOCALAPPDATA"))
-		UserDataFolder = std::wstring(pLocalAppData) + L"\\DDNetMiniBrowser";
-
-	pImpl->m_Creating = true;
-	const HRESULT Result = CreateCoreWebView2EnvironmentWithOptions(
-		nullptr, UserDataFolder.empty() ? nullptr : UserDataFolder.c_str(), nullptr,
-		Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
-			[this, pImpl](HRESULT ErrorCode, ICoreWebView2Environment *pEnvironment) -> HRESULT {
-				if(pImpl->m_Shutdown)
-					return S_OK;
-				if(FAILED(ErrorCode) || pEnvironment == nullptr)
-				{
-					pImpl->m_Creating = false;
-					pImpl->m_Failed = true;
-					str_copy(pImpl->m_aError, "WebView2 runtime not found (install Microsoft Edge WebView2)");
-					return S_OK;
-				}
-				pImpl->m_Environment = pEnvironment;
-				pEnvironment->CreateCoreWebView2Controller(
-					pImpl->m_Parent,
-					Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
-						[this, pImpl](HRESULT ControllerResult, ICoreWebView2Controller *pController) -> HRESULT {
-							pImpl->m_Creating = false;
-							if(pImpl->m_Shutdown)
-								return S_OK;
-							if(FAILED(ControllerResult) || pController == nullptr)
-							{
-								pImpl->m_Failed = true;
-								str_copy(pImpl->m_aError, "Could not create the browser view");
-								return S_OK;
-							}
-							pImpl->m_Controller = pController;
-							pController->get_CoreWebView2(&pImpl->m_View);
-							if(pImpl->m_View == nullptr)
-							{
-								pImpl->m_Failed = true;
-								str_copy(pImpl->m_aError, "Browser view is unavailable");
-								return S_OK;
-							}
-
-							ComPtr<ICoreWebView2Settings> Settings;
-							if(SUCCEEDED(pImpl->m_View->get_Settings(&Settings)) && Settings)
-							{
-								Settings->put_AreDevToolsEnabled(FALSE);
-								Settings->put_IsStatusBarEnabled(FALSE);
-								Settings->put_IsZoomControlEnabled(TRUE);
-							}
-
-							EventRegistrationToken Token;
-							pImpl->m_View->add_DocumentTitleChanged(
-								Callback<ICoreWebView2DocumentTitleChangedEventHandler>(
-									[pImpl](ICoreWebView2 *pSender, IUnknown *) -> HRESULT {
-										LPWSTR pTitle = nullptr;
-										if(SUCCEEDED(pSender->get_DocumentTitle(&pTitle)) && pTitle != nullptr)
-										{
-											Narrow(pTitle, pImpl->m_aTitle, sizeof(pImpl->m_aTitle));
-											CoTaskMemFree(pTitle);
-										}
-										return S_OK;
-									})
-									.Get(),
-								&Token);
-							// Links that want a new window are opened in the same mini window.
-							pImpl->m_View->add_NewWindowRequested(
-								Callback<ICoreWebView2NewWindowRequestedEventHandler>(
-									[](ICoreWebView2 *pSender, ICoreWebView2NewWindowRequestedEventArgs *pArgs) -> HRESULT {
-										LPWSTR pUri = nullptr;
-										if(SUCCEEDED(pArgs->get_Uri(&pUri)) && pUri != nullptr)
-										{
-											pArgs->put_Handled(TRUE);
-											pSender->Navigate(pUri);
-											CoTaskMemFree(pUri);
-										}
-										return S_OK;
-									})
-									.Get(),
-								&Token);
-							// The YouTube fullscreen button makes the page fill the whole game window.
-							pImpl->m_View->add_ContainsFullScreenElementChanged(
-								Callback<ICoreWebView2ContainsFullScreenElementChangedEventHandler>(
-									[pImpl](ICoreWebView2 *pSender, IUnknown *) -> HRESULT {
-										BOOL Fullscreen = FALSE;
-										pSender->get_ContainsFullScreenElement(&Fullscreen);
-										pImpl->m_WebFullscreen = Fullscreen != FALSE;
-										return S_OK;
-									})
-									.Get(),
-								&Token);
-
-							pImpl->m_Ready = true;
-							if(!pImpl->m_PendingUrl.empty())
-							{
-								pImpl->m_View->Navigate(pImpl->m_PendingUrl.c_str());
-								pImpl->m_PendingUrl.clear();
-							}
-							return S_OK;
-						})
-						.Get());
-				return S_OK;
-			})
-			.Get());
-
-	if(FAILED(Result))
-	{
-		pImpl->m_Creating = false;
-		pImpl->m_Failed = true;
-		str_copy(pImpl->m_aError, "WebView2 runtime not found (install Microsoft Edge WebView2)");
-	}
-}
-
 void CBrowserWindow::Navigate(const char *pUrl)
 {
-	if(!CBrowserLauncher::IsSafeUrl(pUrl) || m_pImpl == nullptr)
-		return;
-	const std::wstring Url = Widen(pUrl);
-	if(m_pImpl->m_Ready && m_pImpl->m_View)
-		m_pImpl->m_View->Navigate(Url.c_str());
-	else
-		m_pImpl->m_PendingUrl = Url;
-}
-
-void CBrowserWindow::UpdateWebViewBounds()
-{
-	SImpl *pImpl = m_pImpl;
-	if(pImpl == nullptr || !pImpl->m_Ready || !pImpl->m_Controller || pImpl->m_Parent == nullptr)
-		return;
-
-	RECT Client;
-	GetClientRect(pImpl->m_Parent, &Client);
-	if(Client.right <= 0 || Client.bottom <= 0)
-		return;
-
-	const CUIRect *pScreen = Ui()->Screen();
-	RECT Bounds;
-	bool Visible = m_Open && !m_Shaded;
-	if(pImpl->m_WebFullscreen && Visible)
-	{
-		Bounds = Client;
-	}
-	else
-	{
-		const float ScaleX = (float)Client.right / pScreen->w;
-		const float ScaleY = (float)Client.bottom / pScreen->h;
-		Bounds.left = (LONG)std::lround((m_X + BORDER) * ScaleX);
-		Bounds.top = (LONG)std::lround((m_Y + TITLE_H) * ScaleY);
-		Bounds.right = (LONG)std::lround((m_X + m_W - BORDER) * ScaleX);
-		Bounds.bottom = (LONG)std::lround((m_Y + m_H - BORDER) * ScaleY);
-	}
-
-	if(Bounds.left != pImpl->m_LastBounds.left || Bounds.top != pImpl->m_LastBounds.top || Bounds.right != pImpl->m_LastBounds.right || Bounds.bottom != pImpl->m_LastBounds.bottom)
-	{
-		pImpl->m_Controller->put_Bounds(Bounds);
-		pImpl->m_LastBounds = Bounds;
-	}
-	if(pImpl->m_VisibleSet != Visible)
-	{
-		pImpl->m_Controller->put_IsVisible(Visible ? TRUE : FALSE);
-		pImpl->m_VisibleSet = Visible;
-	}
+	if(CBrowserLauncher::IsSafeUrl(pUrl))
+		m_WebView.Navigate(pUrl);
 }
 
 void CBrowserWindow::UpdateMouse()
 {
-	m_MouseValid = false;
-	if(m_pImpl == nullptr || m_pImpl->m_Parent == nullptr)
-		return;
-	POINT Point;
-	RECT Client;
-	if(!GetCursorPos(&Point) || !ScreenToClient(m_pImpl->m_Parent, &Point) || !GetClientRect(m_pImpl->m_Parent, &Client) || Client.right <= 0 || Client.bottom <= 0)
-		return;
 	const CUIRect *pScreen = Ui()->Screen();
-	m_Mouse = vec2((float)Point.x * pScreen->w / (float)Client.right, (float)Point.y * pScreen->h / (float)Client.bottom);
-	m_MouseValid = true;
+	m_MouseValid = m_WebView.CursorUi(pScreen->w, pScreen->h, &m_Mouse.x, &m_Mouse.y);
 }
 
 void CBrowserWindow::SetInteractive(bool Interactive)
@@ -331,44 +63,14 @@ void CBrowserWindow::SetInteractive(bool Interactive)
 		if(!Managed)
 			Input()->MouseModeRelative();
 		// Give the keyboard back to the game.
-		if(m_pImpl != nullptr && m_pImpl->m_Parent != nullptr)
-			SetFocus(m_pImpl->m_Parent);
+		m_WebView.FocusGame();
 	}
 }
 
 void CBrowserWindow::OnShutdown()
 {
-	if(m_pImpl != nullptr)
-	{
-		m_pImpl->m_Shutdown = true;
-		if(m_pImpl->m_Controller)
-			m_pImpl->m_Controller->Close();
-		m_pImpl->m_View.Reset();
-		m_pImpl->m_Controller.Reset();
-		m_pImpl->m_Environment.Reset();
-		delete m_pImpl;
-		m_pImpl = nullptr;
-	}
+	m_WebView.Shutdown();
 }
-
-#define BROWSER_VIEW() (m_pImpl != nullptr && m_pImpl->m_Ready && m_pImpl->m_View)
-
-#else // !DDNET_BROWSER_WINDOW_ENABLED
-
-struct CBrowserWindow::SImpl
-{
-};
-
-void CBrowserWindow::EnsureWebView() {}
-void CBrowserWindow::Navigate(const char *) {}
-void CBrowserWindow::UpdateWebViewBounds() {}
-void CBrowserWindow::UpdateMouse() { m_MouseValid = false; }
-void CBrowserWindow::SetInteractive(bool Interactive) { m_Interactive = false; }
-void CBrowserWindow::OnShutdown() {}
-
-#define BROWSER_VIEW() (false)
-
-#endif
 
 void CBrowserWindow::OnConsoleInit()
 {
@@ -394,10 +96,14 @@ void CBrowserWindow::OnReset()
 
 void CBrowserWindow::Open(const char *pUrl)
 {
-#if defined(DDNET_BROWSER_WINDOW_ENABLED)
+	if(!CWebViewHost::Supported())
+	{
+		log_error("browser", "The embedded browser window is only available in Windows builds with WebView2. Use the `firefox` command instead.");
+		return;
+	}
 	m_Open = true;
 	m_Shaded = false;
-	EnsureWebView();
+	m_WebView.Ensure();
 	if(pUrl != nullptr && pUrl[0] != '\0')
 	{
 		if(CBrowserLauncher::IsSafeUrl(pUrl))
@@ -417,9 +123,6 @@ void CBrowserWindow::Open(const char *pUrl)
 	}
 	ClampToScreen();
 	SetInteractive(true);
-#else
-	log_error("browser", "The embedded browser window is only available in Windows builds with WebView2. Use the `firefox` command instead.");
-#endif
 }
 
 void CBrowserWindow::Close()
@@ -428,12 +131,9 @@ void CBrowserWindow::Close()
 		return;
 	m_Open = false;
 	SetInteractive(false);
-#if defined(DDNET_BROWSER_WINDOW_ENABLED)
 	// Stop video and sound, the next Open() starts at the home page again.
-	if(BROWSER_VIEW())
-		m_pImpl->m_View->Navigate(L"about:blank");
+	m_WebView.Navigate("about:blank");
 	UpdateWebViewBounds();
-#endif
 	m_NeedsHomeNavigation = true;
 }
 
@@ -591,19 +291,14 @@ bool CBrowserWindow::OnInput(const IInput::CEvent &Event)
 		case HIT_FORWARD:
 		case HIT_RELOAD:
 		case HIT_HOME:
-#if defined(DDNET_BROWSER_WINDOW_ENABLED)
-			if(BROWSER_VIEW())
-			{
-				if(Hit == HIT_BACK)
-					m_pImpl->m_View->GoBack();
-				else if(Hit == HIT_FORWARD)
-					m_pImpl->m_View->GoForward();
-				else if(Hit == HIT_RELOAD)
-					m_pImpl->m_View->Reload();
-				else
-					Navigate(g_Config.m_ClBrowserUrl);
-			}
-#endif
+			if(Hit == HIT_BACK)
+				m_WebView.GoBack();
+			else if(Hit == HIT_FORWARD)
+				m_WebView.GoForward();
+			else if(Hit == HIT_RELOAD)
+				m_WebView.Reload();
+			else
+				Navigate(g_Config.m_ClBrowserUrl);
 			break;
 		case HIT_TITLE:
 			if(m_Maximized)
@@ -651,28 +346,21 @@ void CBrowserWindow::OnRender()
 		return;
 
 	Ui()->MapScreen();
-	const CUIRect *pScreen = Ui()->Screen();
 	UpdateMouse();
 
-#if defined(DDNET_BROWSER_WINDOW_ENABLED)
-	EnsureWebView();
-	if(m_pImpl != nullptr && m_pImpl->m_aTitle[0] != '\0')
-		str_copy(m_aTitle, m_pImpl->m_aTitle);
-	if(m_pImpl != nullptr && m_pImpl->m_Failed)
-		str_copy(m_aStatus, m_pImpl->m_aError);
-	else if(m_pImpl != nullptr && !m_pImpl->m_Ready)
+	m_WebView.Ensure();
+	if(m_WebView.Title()[0] != '\0')
+		str_copy(m_aTitle, m_WebView.Title());
+	if(m_WebView.HasFailed())
+		str_copy(m_aStatus, m_WebView.Error());
+	else if(!m_WebView.IsReady())
 		str_copy(m_aStatus, "Loading browser...");
 	else
 		m_aStatus[0] = '\0';
-#else
-	str_copy(m_aStatus, "Embedded browser needs a Windows build with WebView2");
-#endif
 
 	// A mouse button released over the web page never reaches the game, so poll as a safety net.
-#if defined(CONF_FAMILY_WINDOWS)
-	if(m_Drag != DRAG_NONE && (GetKeyState(VK_LBUTTON) & 0x8000) == 0)
+	if(m_Drag != DRAG_NONE && !m_WebView.LeftButtonDown())
 		m_Drag = DRAG_NONE;
-#endif
 
 	if(m_Drag != DRAG_NONE && m_MouseValid)
 	{
@@ -824,5 +512,10 @@ void CBrowserWindow::OnRender()
 	}
 
 	UpdateWebViewBounds();
-	(void)pScreen;
+}
+
+void CBrowserWindow::UpdateWebViewBounds()
+{
+	const CUIRect *pScreen = Ui()->Screen();
+	m_WebView.Update(m_X + BORDER, m_Y + TITLE_H, m_W - 2.0f * BORDER, m_H - TITLE_H - BORDER, pScreen->w, pScreen->h, m_Open && !m_Shaded);
 }
