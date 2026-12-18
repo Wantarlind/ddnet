@@ -61,7 +61,7 @@ replace_once("src/game/client/gameclient.h",
              "\tCGlobeOverlay m_GlobeOverlay;\n\tCBrowserLauncher m_BrowserLauncher;\n\tCScreenFx m_ScreenFx;\n")
 # render stack: screen effects below the HUD, the launcher panel on top of everything
 replace_once(GC, "&m_Hud,", "&m_ScreenFx,\n\t\t\t\t\t      &m_Hud,")
-replace_once(GC, "&m_GlobeOverlay});", "&m_GlobeOverlay,\n\t\t\t\t\t      &m_BrowserLauncher});")
-# input stack: right behind the globe overlay, before special binds
+# input stack (must run before the render-stack edit below, which also contains "&m_GlobeOverlay,"): right behind the globe overlay, before special binds
 replace_once(GC, "&m_GlobeOverlay,\n", "&m_GlobeOverlay,\n\t\t\t\t\t\t  &m_BrowserLauncher,\n")
+replace_once(GC, "&m_GlobeOverlay});", "&m_GlobeOverlay,\n\t\t\t\t\t      &m_BrowserLauncher});")
 print("apply_mod.py: all anchors found and applied")
