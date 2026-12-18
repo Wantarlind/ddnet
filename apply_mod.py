@@ -38,4 +38,30 @@ replace_once("src/game/client/components/players.cpp",
              "\t\tPlayer.m_HookState == HOOK_GRABBED && Player.m_HookedPlayer == -1,\n"
              "\t\tvec2(Player.m_HookX, Player.m_HookY));\n\n"
              "\tif(ClientId < 0)\n\t\treturn;\n")
+# ---- browser launcher + extra screen effects (new source files live directly in the tree) ----
+# config variables
+replace_once("src/engine/shared/config_variables.h",
+             'MACRO_CONFIG_INT(ClVfxIntensity, cl_vfx_intensity, 100, 25, 200, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Intensity of the visual effects in percent")\n',
+             'MACRO_CONFIG_INT(ClVfxIntensity, cl_vfx_intensity, 100, 25, 200, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Intensity of the visual effects in percent")\n'
+             'MACRO_CONFIG_INT(ClVfxVignette, cl_vfx_vignette, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Breathing edge glow in the interface color")\n'
+             'MACRO_CONFIG_INT(ClVfxSpeedLines, cl_vfx_speed_lines, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Speed streaks on the screen while moving fast")\n'
+             'MACRO_CONFIG_INT(ClVfxMotes, cl_vfx_motes, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Slowly drifting glowing particles on the screen")\n'
+             'MACRO_CONFIG_STR(ClLauncherUrl, cl_launcher_url, 256, "https://www.google.com", CFGFLAG_CLIENT | CFGFLAG_SAVE, "Page opened by the in-game quick launcher (http/https only)")\n')
+# build system
+replace_once("CMakeLists.txt",
+             "components/globe_overlay.h\n",
+             "components/globe_overlay.h\n    components/browser_launcher.cpp\n    components/browser_launcher.h\n"
+             "    components/screen_fx.cpp\n    components/screen_fx.h\n")
+# members
+replace_once("src/game/client/gameclient.h",
+             '#include "components/globe_overlay.h"\n',
+             '#include "components/globe_overlay.h"\n#include "components/browser_launcher.h"\n#include "components/screen_fx.h"\n')
+replace_once("src/game/client/gameclient.h",
+             "\tCGlobeOverlay m_GlobeOverlay;\n",
+             "\tCGlobeOverlay m_GlobeOverlay;\n\tCBrowserLauncher m_BrowserLauncher;\n\tCScreenFx m_ScreenFx;\n")
+# render stack: screen effects below the HUD, the launcher panel on top of everything
+replace_once(GC, "&m_Hud,", "&m_ScreenFx,\n\t\t\t\t\t      &m_Hud,")
+replace_once(GC, "&m_GlobeOverlay});", "&m_GlobeOverlay,\n\t\t\t\t\t      &m_BrowserLauncher});")
+# input stack: right behind the globe overlay, before special binds
+replace_once(GC, "&m_GlobeOverlay,\n", "&m_GlobeOverlay,\n\t\t\t\t\t\t  &m_BrowserLauncher,\n")
 print("apply_mod.py: all anchors found and applied")
