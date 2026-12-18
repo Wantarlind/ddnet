@@ -3,6 +3,8 @@
 
 #include <base/vmath.h>
 
+#include <engine/console.h>
+
 #include <game/client/component.h>
 
 #include <vector>
