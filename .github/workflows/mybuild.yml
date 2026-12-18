@@ -19,7 +19,10 @@ jobs:
           test -f src/game/client/components/globe_overlay.cpp
           grep -q "&m_GlobeOverlay" src/game/client/gameclient.cpp
           grep -q "PlayerMotion" src/game/client/components/players.cpp
-          echo "Mod applied: globe, effects and theme are in the source"
+          grep -q "&m_BrowserLauncher" src/game/client/gameclient.cpp
+          grep -q "&m_ScreenFx" src/game/client/gameclient.cpp
+          grep -q "cl_launcher_url" src/engine/shared/config_variables.h
+          echo "Mod applied: globe, effects, theme, launcher and screen fx are in the source"
 
       - name: Install Vulkan SDK
         uses: humbletim/install-vulkan-sdk@v1.2
