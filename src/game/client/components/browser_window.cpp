@@ -9,6 +9,8 @@
 #include <engine/shared/config.h>
 #include <engine/textrender.h>
 
+#include <SDL.h>
+
 #include <game/client/gameclient.h>
 #include <game/client/ui.h>
 
@@ -20,7 +22,7 @@
 
 namespace
 {
-constexpr float BORDER = 5.0f;
+constexpr float BORDER = 8.0f;
 constexpr float TITLE_H = 28.0f;
 constexpr float MIN_W = 260.0f;
 constexpr float MIN_H = 150.0f;
@@ -64,6 +66,7 @@ void CBrowserWindow::SetInteractive(bool Interactive)
 			Input()->MouseModeRelative();
 		// Give the keyboard back to the game.
 		m_WebView.FocusGame();
+		RestoreCursor();
 	}
 }
 
@@ -103,6 +106,8 @@ void CBrowserWindow::Open(const char *pUrl)
 	}
 	m_Open = true;
 	m_Shaded = false;
+	// The click that opened the window (e.g. in the launcher panel) must not count as a click inside it.
+	m_WasButtonDown = m_WebView.LeftButtonDown();
 	m_WebView.Ensure();
 	if(pUrl != nullptr && pUrl[0] != '\0')
 	{
@@ -209,7 +214,7 @@ int CBrowserWindow::HitTest(vec2 Pos, int *pEdges) const
 			*pEdges |= EDGE_RIGHT;
 		if(Pos.y > m_Y + m_H - BORDER)
 			*pEdges |= EDGE_BOTTOM;
-		if(Pos.y < m_Y + 3.0f)
+		if(Pos.y < m_Y + 4.0f)
 			*pEdges |= EDGE_TOP;
 		if(*pEdges != 0)
 			return HIT_RESIZE;
@@ -218,6 +223,115 @@ int CBrowserWindow::HitTest(vec2 Pos, int *pEdges) const
 	if(Pos.y <= m_Y + TITLE_H)
 		return HIT_TITLE;
 	return HIT_CONTENT;
+}
+
+void CBrowserWindow::HandlePress()
+{
+	UpdateMouse();
+	int Edges = 0;
+	const int Hit = m_MouseValid ? HitTest(m_Mouse, &Edges) : HIT_NONE;
+	if(Hit == HIT_NONE)
+	{
+		// A click anywhere else hands the mouse back to the game.
+		if(m_Interactive)
+			SetInteractive(false);
+		return;
+	}
+
+	if(!m_Interactive)
+		SetInteractive(true);
+
+	switch(Hit)
+	{
+	case HIT_CLOSE:
+		Close();
+		break;
+	case HIT_MINIMIZE:
+		ToggleShade();
+		break;
+	case HIT_MAXIMIZE:
+		ToggleMaximize();
+		break;
+	case HIT_BACK:
+		m_WebView.GoBack();
+		break;
+	case HIT_FORWARD:
+		m_WebView.GoForward();
+		break;
+	case HIT_RELOAD:
+		m_WebView.Reload();
+		break;
+	case HIT_HOME:
+		Navigate(g_Config.m_ClBrowserUrl);
+		break;
+	case HIT_TITLE:
+	case HIT_RESIZE:
+		if(Hit == HIT_TITLE && m_Maximized)
+			break;
+		m_Drag = Hit == HIT_TITLE ? DRAG_MOVE : DRAG_RESIZE;
+		m_ResizeEdges = Edges;
+		m_DragStartMouse = m_Mouse;
+		m_aDragStartRect[0] = m_X;
+		m_aDragStartRect[1] = m_Y;
+		m_aDragStartRect[2] = m_W;
+		m_aDragStartRect[3] = m_H;
+		break;
+	default:
+		break;
+	}
+}
+
+namespace
+{
+SDL_Cursor *g_apCursors[SDL_NUM_SYSTEM_CURSORS] = {};
+
+void UseSystemCursor(SDL_SystemCursor Id)
+{
+	if(g_apCursors[Id] == nullptr)
+		g_apCursors[Id] = SDL_CreateSystemCursor(Id);
+	if(g_apCursors[Id] != nullptr)
+		SDL_SetCursor(g_apCursors[Id]);
+}
+} // namespace
+
+void CBrowserWindow::ApplyCursor(int Hit, int Edges)
+{
+	if(!m_Interactive)
+		return;
+	SDL_ShowCursor(SDL_ENABLE);
+	if(Hit == HIT_CONTENT)
+		return; // the web page picks its own cursor (hand over links, text beam, ...)
+
+	if(m_Drag == DRAG_MOVE)
+	{
+		UseSystemCursor(SDL_SYSTEM_CURSOR_SIZEALL);
+		return;
+	}
+	if(m_Drag == DRAG_RESIZE)
+		Edges = m_ResizeEdges;
+
+	const bool Horizontal = (Edges & (EDGE_LEFT | EDGE_RIGHT)) != 0;
+	const bool Vertical = (Edges & (EDGE_TOP | EDGE_BOTTOM)) != 0;
+	if(Hit == HIT_RESIZE || m_Drag == DRAG_RESIZE)
+	{
+		if(Horizontal && Vertical)
+		{
+			const bool Diagonal = ((Edges & EDGE_LEFT) && (Edges & EDGE_TOP)) || ((Edges & EDGE_RIGHT) && (Edges & EDGE_BOTTOM));
+			UseSystemCursor(Diagonal ? SDL_SYSTEM_CURSOR_SIZENWSE : SDL_SYSTEM_CURSOR_SIZENESW);
+		}
+		else
+			UseSystemCursor(Horizontal ? SDL_SYSTEM_CURSOR_SIZEWE : SDL_SYSTEM_CURSOR_SIZENS);
+		return;
+	}
+	if(Hit == HIT_NONE || Hit == HIT_TITLE)
+		UseSystemCursor(SDL_SYSTEM_CURSOR_ARROW);
+	else
+		UseSystemCursor(SDL_SYSTEM_CURSOR_HAND);
+}
+
+void CBrowserWindow::RestoreCursor()
+{
+	SDL_SetCursor(SDL_GetDefaultCursor());
 }
 
 bool CBrowserWindow::OnInput(const IInput::CEvent &Event)
@@ -243,86 +357,18 @@ bool CBrowserWindow::OnInput(const IInput::CEvent &Event)
 	if(!m_Open)
 		return false;
 
+	// Clicks are acted on in OnRender (polled from the OS), here they are only swallowed so the game
+	// does not shoot or hook while the mouse belongs to the browser window.
 	if(Event.m_Key == KEY_MOUSE_1 || Event.m_Key == KEY_MOUSE_2)
 	{
-		// Without a free mouse there is nothing to click on.
 		const bool MouseFree = m_Interactive || GameClient()->m_Menus.IsActive() || GameClient()->m_GameConsole.IsActive();
 		if(!MouseFree)
 			return false;
-
-		if(Release)
-		{
-			if(Event.m_Key == KEY_MOUSE_1)
-				m_Drag = DRAG_NONE;
-			return m_Interactive;
-		}
-		if(!Press || Event.m_Key != KEY_MOUSE_1)
-			return m_Interactive;
-
+		if(m_Interactive)
+			return true;
 		UpdateMouse();
 		int Edges = 0;
-		const int Hit = m_MouseValid ? HitTest(m_Mouse, &Edges) : HIT_NONE;
-		if(Hit == HIT_NONE)
-		{
-			// A click anywhere else hands the mouse back to the game.
-			if(m_Interactive)
-			{
-				SetInteractive(false);
-				return true;
-			}
-			return false;
-		}
-
-		if(!m_Interactive)
-			SetInteractive(true);
-
-		switch(Hit)
-		{
-		case HIT_CLOSE:
-			Close();
-			break;
-		case HIT_MINIMIZE:
-			ToggleShade();
-			break;
-		case HIT_MAXIMIZE:
-			ToggleMaximize();
-			break;
-		case HIT_BACK:
-		case HIT_FORWARD:
-		case HIT_RELOAD:
-		case HIT_HOME:
-			if(Hit == HIT_BACK)
-				m_WebView.GoBack();
-			else if(Hit == HIT_FORWARD)
-				m_WebView.GoForward();
-			else if(Hit == HIT_RELOAD)
-				m_WebView.Reload();
-			else
-				Navigate(g_Config.m_ClBrowserUrl);
-			break;
-		case HIT_TITLE:
-			if(m_Maximized)
-				break;
-			m_Drag = DRAG_MOVE;
-			m_DragStartMouse = m_Mouse;
-			m_aDragStartRect[0] = m_X;
-			m_aDragStartRect[1] = m_Y;
-			m_aDragStartRect[2] = m_W;
-			m_aDragStartRect[3] = m_H;
-			break;
-		case HIT_RESIZE:
-			m_Drag = DRAG_RESIZE;
-			m_ResizeEdges = Edges;
-			m_DragStartMouse = m_Mouse;
-			m_aDragStartRect[0] = m_X;
-			m_aDragStartRect[1] = m_Y;
-			m_aDragStartRect[2] = m_W;
-			m_aDragStartRect[3] = m_H;
-			break;
-		default:
-			break;
-		}
-		return true;
+		return m_MouseValid && HitTest(m_Mouse, &Edges) != HIT_NONE;
 	}
 
 	if(m_Interactive && Event.m_Key == KEY_ESCAPE && Press)
@@ -358,9 +404,18 @@ void CBrowserWindow::OnRender()
 	else
 		m_aStatus[0] = '\0';
 
-	// A mouse button released over the web page never reaches the game, so poll as a safety net.
-	if(m_Drag != DRAG_NONE && !m_WebView.LeftButtonDown())
+	// The left button is polled from the OS: presses over the window frame are handled here, and a
+	// release over the web page (which never reaches the game) still ends a drag.
+	const bool ButtonDown = m_WebView.LeftButtonDown();
+	const bool Pressed = ButtonDown && !m_WasButtonDown;
+	m_WasButtonDown = ButtonDown;
+	if(!ButtonDown)
 		m_Drag = DRAG_NONE;
+	const bool MouseFree = m_Interactive || GameClient()->m_Menus.IsActive() || GameClient()->m_GameConsole.IsActive();
+	if(Pressed && MouseFree && m_MouseValid)
+		HandlePress();
+	if(!m_Open)
+		return;
 
 	if(m_Drag != DRAG_NONE && m_MouseValid)
 	{
@@ -394,6 +449,8 @@ void CBrowserWindow::OnRender()
 
 	int Edges = 0;
 	m_Hover = (m_Interactive && m_MouseValid) ? HitTest(m_Mouse, &Edges) : HIT_NONE;
+	if(m_Interactive && m_MouseValid)
+		ApplyCursor(m_Hover, Edges);
 
 	const ColorRGBA Theme = ThemeColor();
 	const float Height = m_Shaded ? TITLE_H : m_H;
@@ -498,18 +555,6 @@ void CBrowserWindow::OnRender()
 		TextRender()->Text(TitleLeft + (TitleW - TextW) * 0.5f, CenterY - 6.5f, 11.0f, pTitle, TitleW);
 	}
 	TextRender()->TextColor(1.0f, 1.0f, 1.0f, 1.0f);
-
-	// The game cursor is hidden while the mouse is free, so draw one over the window frame.
-	if(m_Interactive && m_MouseValid && (m_Hover != HIT_CONTENT))
-	{
-		Graphics()->TextureClear();
-		Graphics()->QuadsBegin();
-		Graphics()->SetColor(1.0f, 1.0f, 1.0f, 0.95f);
-		Graphics()->DrawCircle(m_Mouse.x, m_Mouse.y, 4.5f, 16);
-		Graphics()->SetColor(Theme.r, Theme.g, Theme.b, 1.0f);
-		Graphics()->DrawCircle(m_Mouse.x, m_Mouse.y, 2.2f, 12);
-		Graphics()->QuadsEnd();
-	}
 
 	UpdateWebViewBounds();
 }

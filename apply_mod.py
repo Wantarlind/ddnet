@@ -74,4 +74,8 @@ replace_once(GC, "&m_Hud,", "&m_ScreenFx,\n\t\t\t\t\t      &m_Hud,")
 # input stack (must run before the render-stack edit below, which also contains "&m_GlobeOverlay,"): right behind the globe overlay, before special binds
 replace_once(GC, "&m_GlobeOverlay,\n", "&m_GlobeOverlay,\n\t\t\t\t\t\t  &m_BrowserLauncher,\n\t\t\t\t\t\t  &m_BrowserWindow,\n")
 replace_once(GC, "&m_GlobeOverlay});", "&m_GlobeOverlay,\n\t\t\t\t\t      &m_BrowserWindow,\n\t\t\t\t\t      &m_BrowserLauncher});")
+# hide the weapon crosshair while the mouse belongs to the in-game browser window
+replace_once("src/game/client/components/hud.cpp",
+             "void CHud::RenderCursor()\n{\n",
+             "void CHud::RenderCursor()\n{\n\tif(GameClient()->m_BrowserWindow.IsInteractive())\n\t\treturn;\n\n")
 print("apply_mod.py: all anchors found and applied")

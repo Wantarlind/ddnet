@@ -11,6 +11,7 @@
 #include <wrl.h>
 
 #include <WebView2.h>
+#include <WebView2EnvironmentOptions.h>
 
 #include <string>
 
@@ -119,9 +120,14 @@ void CWebViewHost::Ensure()
 	if(const wchar_t *pLocalAppData = _wgetenv(L"LOCALAPPDATA"))
 		UserDataFolder = std::wstring(pLocalAppData) + L"\\DDNetMiniBrowser";
 
+	// The game window is a GL/Vulkan window, which makes Chromium's occlusion tracking think the page is
+	// hidden every second or so and pause the video. Turn that tracking (and background throttling) off.
+	auto Options = Microsoft::WRL::Make<CoreWebView2EnvironmentOptions>();
+	Options->put_AdditionalBrowserArguments(L"--disable-features=CalculateNativeWinOcclusion --disable-backgrounding-occluded-windows --disable-renderer-backgrounding --autoplay-policy=no-user-gesture-required");
+
 	pImpl->m_Creating = true;
 	const HRESULT Result = CreateCoreWebView2EnvironmentWithOptions(
-		nullptr, UserDataFolder.empty() ? nullptr : UserDataFolder.c_str(), nullptr,
+		nullptr, UserDataFolder.empty() ? nullptr : UserDataFolder.c_str(), Options.Get(),
 		Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
 			[pImpl](HRESULT ErrorCode, ICoreWebView2Environment *pEnvironment) -> HRESULT {
 				if(pImpl->m_Shutdown)
@@ -313,7 +319,12 @@ bool CWebViewHost::CursorUi(float UiW, float UiH, float *pX, float *pY) const
 
 bool CWebViewHost::LeftButtonDown() const
 {
-	return (GetKeyState(VK_LBUTTON) & 0x8000) != 0;
+	// Only count the button while the game window is the active one.
+	DWORD ProcessId = 0;
+	GetWindowThreadProcessId(GetForegroundWindow(), &ProcessId);
+	if(ProcessId != GetCurrentProcessId())
+		return false;
+	return (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
 }
 
 void CWebViewHost::FocusGame()

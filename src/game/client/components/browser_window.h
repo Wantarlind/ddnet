@@ -52,6 +52,7 @@ class CBrowserWindow : public CComponent
 	bool m_Shaded = false; // "minimized": only the title bar stays visible
 	bool m_Maximized = false;
 	bool m_NeedsHomeNavigation = true;
+	bool m_WasButtonDown = false;
 
 	float m_X = 24.0f;
 	float m_Y = 70.0f;
@@ -73,6 +74,9 @@ class CBrowserWindow : public CComponent
 	int HitTest(vec2 Pos, int *pEdges) const;
 	void ClampToScreen();
 	void SetInteractive(bool Interactive);
+	void HandlePress();
+	void ApplyCursor(int Hit, int Edges);
+	void RestoreCursor();
 	void ToggleMaximize();
 	void ToggleShade();
 	void UpdateMouse();
@@ -94,6 +98,8 @@ public:
 	void Open(const char *pUrl);
 	void Close();
 	bool IsOpen() const { return m_Open; }
+	// True while the mouse belongs to the browser window (the game crosshair is hidden then).
+	bool IsInteractive() const { return m_Open && m_Interactive; }
 };
 
 #endif
