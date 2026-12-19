@@ -6,6 +6,20 @@
 
 #if defined(_WIN32) && defined(DDNET_HAS_WEBVIEW2)
 
+// The DirectComposition desktop device interfaces need the Windows 10 headers.
+#ifdef _WIN32_WINNT
+#undef _WIN32_WINNT
+#endif
+#define _WIN32_WINNT 0x0A00
+#ifdef NTDDI_VERSION
+#undef NTDDI_VERSION
+#endif
+#define NTDDI_VERSION 0x0A000000
+#ifdef WINVER
+#undef WINVER
+#endif
+#define WINVER 0x0A00
+
 #include <d3d11.h>
 #include <dcomp.h>
 #include <dxgi.h>
