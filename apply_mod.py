@@ -47,7 +47,8 @@ replace_once("src/engine/shared/config_variables.h",
              'MACRO_CONFIG_INT(ClVfxSpeedLines, cl_vfx_speed_lines, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Speed streaks on the screen while moving fast")\n'
              'MACRO_CONFIG_INT(ClVfxMotes, cl_vfx_motes, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Slowly drifting glowing particles on the screen")\n'
              'MACRO_CONFIG_STR(ClLauncherUrl, cl_launcher_url, 256, "https://www.google.com", CFGFLAG_CLIENT | CFGFLAG_SAVE, "Page opened by the in-game quick launcher (http/https only)")\n'
-             'MACRO_CONFIG_STR(ClBrowserUrl, cl_browser_url, 256, "https://www.youtube.com", CFGFLAG_CLIENT | CFGFLAG_SAVE, "Home page of the in-game mini browser window (http/https only)")\n')
+             'MACRO_CONFIG_STR(ClBrowserUrl, cl_browser_url, 256, "https://www.youtube.com", CFGFLAG_CLIENT | CFGFLAG_SAVE, "Home page of the in-game mini browser window (http/https only)")\n'
+             'MACRO_CONFIG_INT(ClBrowserOpacity, cl_browser_opacity, 100, 30, 100, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Opacity of the in-game mini browser window in percent")\n')
 # build system
 replace_once("CMakeLists.txt",
              "components/globe_overlay.h\n",
@@ -74,8 +75,4 @@ replace_once(GC, "&m_Hud,", "&m_ScreenFx,\n\t\t\t\t\t      &m_Hud,")
 # input stack (must run before the render-stack edit below, which also contains "&m_GlobeOverlay,"): right behind the globe overlay, before special binds
 replace_once(GC, "&m_GlobeOverlay,\n", "&m_GlobeOverlay,\n\t\t\t\t\t\t  &m_BrowserLauncher,\n\t\t\t\t\t\t  &m_BrowserWindow,\n")
 replace_once(GC, "&m_GlobeOverlay});", "&m_GlobeOverlay,\n\t\t\t\t\t      &m_BrowserWindow,\n\t\t\t\t\t      &m_BrowserLauncher});")
-# hide the weapon crosshair while the mouse belongs to the in-game browser window
-replace_once("src/game/client/components/hud.cpp",
-             "void CHud::RenderCursor()\n{\n",
-             "void CHud::RenderCursor()\n{\n\tif(GameClient()->m_BrowserWindow.IsInteractive())\n\t\treturn;\n\n")
 print("apply_mod.py: all anchors found and applied")

@@ -389,7 +389,7 @@ void CBrowserLauncher::OnRender()
 		TextRender()->Text(PanelX + 20.0f, PanelY + 308.0f, 11.0f, m_aStatus, PANEL_W - 40.0f);
 	}
 	TextRender()->TextColor(1.0f, 1.0f, 1.0f, 0.45f);
-	TextRender()->Text(PanelX + 20.0f, PanelY + 332.0f, 9.0f, "Ctrl+Shift+8 / Esc closes | Ctrl+Shift+7 mini browser", PANEL_W - 40.0f);
+	TextRender()->Text(PanelX + 20.0f, PanelY + 332.0f, 9.0f, "Ctrl+Shift+8 / Esc closes  |  Ctrl+Shift+7 mini browser", PANEL_W - 40.0f);
 	TextRender()->TextColor(1.0f, 1.0f, 1.0f, 1.0f);
 
 	// Own cursor, since the game cursor is not drawn while a component captures the mouse.

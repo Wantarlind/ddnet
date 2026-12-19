@@ -67,6 +67,7 @@ public:
 
 	// Only plain http(s) links without whitespace, quotes or control characters are ever handed to a process.
 	static bool IsSafeUrl(const char *pUrl);
+	bool IsActive() const { return m_Active; }
 };
 
 #endif

@@ -28,7 +28,8 @@ struct CWebViewHost::SImpl
 	bool m_Ready = false;
 	bool m_Failed = false;
 	bool m_Shutdown = false;
-	bool m_WebFullscreen = false;
+	int m_Opacity = 100;
+	int m_OpacityTicks = 0;
 	bool m_VisibleSet = true;
 	std::wstring m_PendingUrl;
 	char m_aTitle[128] = "";
@@ -199,18 +200,6 @@ void CWebViewHost::Ensure()
 									})
 									.Get(),
 								&Token);
-							// The YouTube fullscreen button makes the page fill the whole game window.
-							pImpl->m_View->add_ContainsFullScreenElementChanged(
-								Callback<ICoreWebView2ContainsFullScreenElementChangedEventHandler>(
-									[pImpl](ICoreWebView2 *pSender, IUnknown *) -> HRESULT {
-										BOOL Fullscreen = FALSE;
-										pSender->get_ContainsFullScreenElement(&Fullscreen);
-										pImpl->m_WebFullscreen = Fullscreen != FALSE;
-										return S_OK;
-									})
-									.Get(),
-								&Token);
-
 							pImpl->m_Ready = true;
 							if(!pImpl->m_PendingUrl.empty())
 							{
@@ -278,19 +267,12 @@ void CWebViewHost::Update(float X, float Y, float W, float H, float UiW, float U
 		return;
 
 	RECT Bounds;
-	if(pImpl->m_WebFullscreen && Visible)
-	{
-		Bounds = Client;
-	}
-	else
-	{
-		const float ScaleX = (float)Client.right / UiW;
-		const float ScaleY = (float)Client.bottom / UiH;
-		Bounds.left = (LONG)(X * ScaleX + 0.5f);
-		Bounds.top = (LONG)(Y * ScaleY + 0.5f);
-		Bounds.right = (LONG)((X + W) * ScaleX + 0.5f);
-		Bounds.bottom = (LONG)((Y + H) * ScaleY + 0.5f);
-	}
+	const float ScaleX = (float)Client.right / UiW;
+	const float ScaleY = (float)Client.bottom / UiH;
+	Bounds.left = (LONG)(X * ScaleX + 0.5f);
+	Bounds.top = (LONG)(Y * ScaleY + 0.5f);
+	Bounds.right = (LONG)((X + W) * ScaleX + 0.5f);
+	Bounds.bottom = (LONG)((Y + H) * ScaleY + 0.5f);
 
 	if(Bounds.left != pImpl->m_LastBounds.left || Bounds.top != pImpl->m_LastBounds.top || Bounds.right != pImpl->m_LastBounds.right || Bounds.bottom != pImpl->m_LastBounds.bottom)
 	{
@@ -333,6 +315,86 @@ void CWebViewHost::FocusGame()
 		SetFocus(m_pImpl->m_Parent);
 }
 
+bool CWebViewHost::CursorPx(int *pX, int *pY) const
+{
+	if(m_pImpl == nullptr || m_pImpl->m_Parent == nullptr)
+		return false;
+	POINT Point;
+	if(!GetCursorPos(&Point) || !ScreenToClient(m_pImpl->m_Parent, &Point))
+		return false;
+	*pX = Point.x;
+	*pY = Point.y;
+	return true;
+}
+
+void CWebViewHost::WarpCursorPx(int X, int Y)
+{
+	if(m_pImpl == nullptr || m_pImpl->m_Parent == nullptr)
+		return;
+	POINT Point = {X, Y};
+	if(ClientToScreen(m_pImpl->m_Parent, &Point))
+		SetCursorPos(Point.x, Point.y);
+}
+
+bool CWebViewHost::ClientSize(int *pW, int *pH) const
+{
+	RECT Client;
+	if(m_pImpl == nullptr || m_pImpl->m_Parent == nullptr || !GetClientRect(m_pImpl->m_Parent, &Client) || Client.right <= 0 || Client.bottom <= 0)
+		return false;
+	*pW = Client.right;
+	*pH = Client.bottom;
+	return true;
+}
+
+bool CWebViewHost::GameForeground() const
+{
+	DWORD ProcessId = 0;
+	GetWindowThreadProcessId(GetForegroundWindow(), &ProcessId);
+	return ProcessId == GetCurrentProcessId();
+}
+
+void CWebViewHost::SetOpacity(int Percent)
+{
+	SImpl *pImpl = m_pImpl;
+	if(pImpl == nullptr || !pImpl->m_Ready || pImpl->m_Parent == nullptr)
+		return;
+	if(Percent < 30)
+		Percent = 30;
+	if(Percent > 100)
+		Percent = 100;
+	// Chromium may recreate its window, so a see-through setting is re-applied from time to time.
+	const bool Refresh = Percent < 100 && ++pImpl->m_OpacityTicks >= 120;
+	if(Percent == pImpl->m_Opacity && !Refresh)
+		return;
+	pImpl->m_Opacity = Percent;
+	pImpl->m_OpacityTicks = 0;
+
+	struct SContext
+	{
+		HWND m_Parent;
+		int m_Percent;
+	} Context = {pImpl->m_Parent, Percent};
+	EnumChildWindows(
+		pImpl->m_Parent, [](HWND Child, LPARAM Param) -> BOOL {
+			const SContext *pContext = reinterpret_cast<const SContext *>(Param);
+			if(GetParent(Child) != pContext->m_Parent)
+				return TRUE;
+			const LONG_PTR ExStyle = GetWindowLongPtrW(Child, GWL_EXSTYLE);
+			if(pContext->m_Percent >= 100)
+			{
+				if(ExStyle & WS_EX_LAYERED)
+					SetWindowLongPtrW(Child, GWL_EXSTYLE, ExStyle & ~(LONG_PTR)WS_EX_LAYERED);
+			}
+			else
+			{
+				SetWindowLongPtrW(Child, GWL_EXSTYLE, ExStyle | WS_EX_LAYERED);
+				SetLayeredWindowAttributes(Child, 0, (BYTE)(pContext->m_Percent * 255 / 100), LWA_ALPHA);
+			}
+			return TRUE;
+		},
+		reinterpret_cast<LPARAM>(&Context));
+}
+
 void CWebViewHost::Shutdown()
 {
 	if(m_pImpl == nullptr)
@@ -367,6 +429,11 @@ void CWebViewHost::Update(float, float, float, float, float, float, bool) {}
 bool CWebViewHost::CursorUi(float, float, float *, float *) const { return false; }
 bool CWebViewHost::LeftButtonDown() const { return false; }
 void CWebViewHost::FocusGame() {}
+bool CWebViewHost::CursorPx(int *, int *) const { return false; }
+void CWebViewHost::WarpCursorPx(int, int) {}
+bool CWebViewHost::ClientSize(int *, int *) const { return false; }
+bool CWebViewHost::GameForeground() const { return false; }
+void CWebViewHost::SetOpacity(int) {}
 void CWebViewHost::Shutdown() {}
 
 #endif

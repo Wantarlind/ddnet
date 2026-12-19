@@ -30,7 +30,7 @@ public:
 	void Reload();
 
 	// Places the page inside the given rectangle (game UI units, UiW x UiH is the whole UI screen).
-	// A page that went fullscreen (YouTube) fills the whole game window instead.
+	// A page that goes fullscreen (YouTube) stays inside this rectangle.
 	void Update(float X, float Y, float W, float H, float UiW, float UiH, bool Visible);
 
 	// Mouse position over the game window in UI units. False if unknown.
@@ -38,6 +38,15 @@ public:
 	bool LeftButtonDown() const;
 	// Gives the keyboard focus back to the game window.
 	void FocusGame();
+
+	// Cursor position in pixels of the game window's client area, and moving it.
+	bool CursorPx(int *pX, int *pY) const;
+	void WarpCursorPx(int X, int Y);
+	bool ClientSize(int *pW, int *pH) const;
+	// True while the game window is the active window of the system.
+	bool GameForeground() const;
+	// 30..100 percent. Below 100 the page is made see-through with a layered window; may not work on every system.
+	void SetOpacity(int Percent);
 
 	void Shutdown();
 };
