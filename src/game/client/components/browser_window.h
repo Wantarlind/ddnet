@@ -13,9 +13,10 @@
 // The window frame with macOS-style traffic lights is drawn by the game, the page itself
 // is a WebView2 child window of the game window placed inside that frame.
 //
-// While the window is open the mouse is free: over the window it is a normal cursor, everywhere
-// else it keeps aiming the tee. Ctrl+Shift+7 opens the window and later hides/shows it
-// (a hidden window keeps playing sound). Console: `browser_window [url]`, `browser_close`.
+// The window never gets in the way of playing: normally the mouse belongs to the game.
+// Ctrl+Shift+7 opens the window and switches the mouse between "game" and "normal cursor" mode
+// (a click outside of the window also goes back to the game). Ctrl+Shift+6 hides/shows the window,
+// a hidden window keeps playing sound. Console: `browser_window [url]`, `browser_close`.
 class CBrowserWindow : public CComponent
 {
 	CWebViewHost m_WebView;
@@ -30,7 +31,7 @@ class CBrowserWindow : public CComponent
 		HIT_FORWARD,
 		HIT_RELOAD,
 		HIT_HOME,
-		HIT_OPACITY,
+		HIT_VOLUME,
 		HIT_TITLE,
 		HIT_CONTENT,
 		HIT_RESIZE,
@@ -49,7 +50,7 @@ class CBrowserWindow : public CComponent
 		DRAG_NONE = 0,
 		DRAG_MOVE,
 		DRAG_RESIZE,
-		DRAG_OPACITY,
+		DRAG_VOLUME,
 	};
 
 	bool m_Open = false;
@@ -58,7 +59,7 @@ class CBrowserWindow : public CComponent
 	bool m_Maximized = false;
 	bool m_NeedsHomeNavigation = true;
 	bool m_WasButtonDown = false;
-	bool m_OverWindow = false; // the cursor is over the window (or dragging it)
+	bool m_CursorMode = false; // the normal system cursor is active (instead of aiming)
 
 	float m_X = 24.0f;
 	float m_Y = 70.0f;
@@ -73,19 +74,17 @@ class CBrowserWindow : public CComponent
 
 	vec2 m_Mouse = vec2(-1.0f, -1.0f); // UI units
 	ivec2 m_MousePx = ivec2(0, 0); // client pixels of the game window
-	ivec2 m_PrevMousePx = ivec2(0, 0);
 	bool m_MouseValid = false;
-	bool m_HavePrevMouse = false;
 	int m_Hover = HIT_NONE;
 	char m_aTitle[128] = "";
 	char m_aStatus[160] = "";
 
 	bool ManagedElsewhere() const;
-	void GetOpacitySlider(float *pX, float *pW) const;
+	void GetVolumeSlider(float *pX, float *pW) const;
 	int HitTest(vec2 Pos, int *pEdges) const;
-	bool IsNearWindow(vec2 Pos) const;
 	void ClampToScreen();
-	void ReleaseMouse();
+	void SetCursorMode(bool CursorMode);
+	void HandleHotkey(int Key);
 	void SetHidden(bool Hidden);
 	void ToggleMaximize();
 	void ToggleShade();
@@ -93,7 +92,7 @@ class CBrowserWindow : public CComponent
 	void UpdateWebViewBounds();
 	void Navigate(const char *pUrl);
 	void HandlePress();
-	void SetOpacityFromMouse();
+	void SetVolumeFromMouse();
 	void ApplyCursor(int Hit, int Edges);
 
 	static void ConBrowserWindow(IConsole::IResult *pResult, void *pUserData);

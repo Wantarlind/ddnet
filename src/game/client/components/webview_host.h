@@ -45,8 +45,11 @@ public:
 	bool ClientSize(int *pW, int *pH) const;
 	// True while the game window is the active window of the system.
 	bool GameForeground() const;
-	// 30..100 percent. Below 100 the page is made see-through with a layered window; may not work on every system.
-	void SetOpacity(int Percent);
+	// 0..100 percent, applied to the page's media elements (YouTube resets it for new videos, so it is re-applied).
+	void SetVolume(int Percent);
+	// Ctrl+Shift+6/7 pressed while the page has the keyboard focus (the game never sees those keys then).
+	// Returns '6' or '7', or 0 when nothing was pressed.
+	int TakeHotkey();
 
 	void Shutdown();
 };

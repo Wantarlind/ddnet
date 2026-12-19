@@ -28,8 +28,9 @@ struct CWebViewHost::SImpl
 	bool m_Ready = false;
 	bool m_Failed = false;
 	bool m_Shutdown = false;
-	int m_Opacity = 100;
-	int m_OpacityTicks = 0;
+	int m_Volume = -1;
+	int m_VolumeTicks = 0;
+	int m_Hotkey = 0;
 	bool m_VisibleSet = true;
 	std::wstring m_PendingUrl;
 	char m_aTitle[128] = "";
@@ -200,6 +201,25 @@ void CWebViewHost::Ensure()
 									})
 									.Get(),
 								&Token);
+							// Ctrl+Shift+6/7 must also work while the page has the keyboard focus.
+							pController->add_AcceleratorKeyPressed(
+								Callback<ICoreWebView2AcceleratorKeyPressedEventHandler>(
+									[pImpl](ICoreWebView2Controller *, ICoreWebView2AcceleratorKeyPressedEventArgs *pArgs) -> HRESULT {
+										COREWEBVIEW2_KEY_EVENT_KIND Kind;
+										UINT VirtualKey = 0;
+										pArgs->get_KeyEventKind(&Kind);
+										pArgs->get_VirtualKey(&VirtualKey);
+										const bool Down = Kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN || Kind == COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN;
+										if(Down && (VirtualKey == '6' || VirtualKey == '7') && (GetKeyState(VK_CONTROL) & 0x8000) && (GetKeyState(VK_SHIFT) & 0x8000))
+										{
+											pImpl->m_Hotkey = (int)VirtualKey;
+											pArgs->put_Handled(TRUE);
+										}
+										return S_OK;
+									})
+									.Get(),
+								&Token);
+
 							pImpl->m_Ready = true;
 							if(!pImpl->m_PendingUrl.empty())
 							{
@@ -353,46 +373,31 @@ bool CWebViewHost::GameForeground() const
 	return ProcessId == GetCurrentProcessId();
 }
 
-void CWebViewHost::SetOpacity(int Percent)
+void CWebViewHost::SetVolume(int Percent)
 {
 	SImpl *pImpl = m_pImpl;
-	if(pImpl == nullptr || !pImpl->m_Ready || pImpl->m_Parent == nullptr)
+	if(pImpl == nullptr || !pImpl->m_Ready || !pImpl->m_View)
 		return;
-	if(Percent < 30)
-		Percent = 30;
+	if(Percent < 0)
+		Percent = 0;
 	if(Percent > 100)
 		Percent = 100;
-	// Chromium may recreate its window, so a see-through setting is re-applied from time to time.
-	const bool Refresh = Percent < 100 && ++pImpl->m_OpacityTicks >= 120;
-	if(Percent == pImpl->m_Opacity && !Refresh)
+	const bool Refresh = ++pImpl->m_VolumeTicks >= 90;
+	if(Percent == pImpl->m_Volume && !Refresh)
 		return;
-	pImpl->m_Opacity = Percent;
-	pImpl->m_OpacityTicks = 0;
+	pImpl->m_Volume = Percent;
+	pImpl->m_VolumeTicks = 0;
+	const std::wstring Script = L"(function(p){document.querySelectorAll('video,audio').forEach(function(e){try{e.volume=p/100;}catch(x){}});})(" + std::to_wstring(Percent) + L")";
+	pImpl->m_View->ExecuteScript(Script.c_str(), nullptr);
+}
 
-	struct SContext
-	{
-		HWND m_Parent;
-		int m_Percent;
-	} Context = {pImpl->m_Parent, Percent};
-	EnumChildWindows(
-		pImpl->m_Parent, [](HWND Child, LPARAM Param) -> BOOL {
-			const SContext *pContext = reinterpret_cast<const SContext *>(Param);
-			if(GetParent(Child) != pContext->m_Parent)
-				return TRUE;
-			const LONG_PTR ExStyle = GetWindowLongPtrW(Child, GWL_EXSTYLE);
-			if(pContext->m_Percent >= 100)
-			{
-				if(ExStyle & WS_EX_LAYERED)
-					SetWindowLongPtrW(Child, GWL_EXSTYLE, ExStyle & ~(LONG_PTR)WS_EX_LAYERED);
-			}
-			else
-			{
-				SetWindowLongPtrW(Child, GWL_EXSTYLE, ExStyle | WS_EX_LAYERED);
-				SetLayeredWindowAttributes(Child, 0, (BYTE)(pContext->m_Percent * 255 / 100), LWA_ALPHA);
-			}
-			return TRUE;
-		},
-		reinterpret_cast<LPARAM>(&Context));
+int CWebViewHost::TakeHotkey()
+{
+	if(m_pImpl == nullptr)
+		return 0;
+	const int Hotkey = m_pImpl->m_Hotkey;
+	m_pImpl->m_Hotkey = 0;
+	return Hotkey;
 }
 
 void CWebViewHost::Shutdown()
@@ -433,7 +438,8 @@ bool CWebViewHost::CursorPx(int *, int *) const { return false; }
 void CWebViewHost::WarpCursorPx(int, int) {}
 bool CWebViewHost::ClientSize(int *, int *) const { return false; }
 bool CWebViewHost::GameForeground() const { return false; }
-void CWebViewHost::SetOpacity(int) {}
+void CWebViewHost::SetVolume(int) {}
+int CWebViewHost::TakeHotkey() { return 0; }
 void CWebViewHost::Shutdown() {}
 
 #endif

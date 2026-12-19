@@ -28,9 +28,7 @@ constexpr float TITLE_H = 28.0f;
 constexpr float MIN_W = 300.0f;
 constexpr float MIN_H = 160.0f;
 constexpr float LIGHT_R = 6.0f;
-constexpr float NEAR_DISTANCE = 90.0f; // the system cursor shows up this close to the window
 constexpr float SLIDER_W = 54.0f;
-constexpr int MIN_OPACITY = 30;
 
 ColorRGBA ThemeColor()
 {
@@ -104,17 +102,36 @@ void CBrowserWindow::UpdateWebViewBounds()
 	m_WebView.Update(m_X + BORDER, m_Y + TITLE_H, m_W - 2.0f * BORDER, m_H - TITLE_H - BORDER, pScreen->w, pScreen->h, m_Open && !m_Hidden && !m_Shaded && !GameClient()->m_Menus.IsActive());
 }
 
-void CBrowserWindow::ReleaseMouse()
+void CBrowserWindow::SetCursorMode(bool CursorMode)
 {
+	if(m_CursorMode == CursorMode)
+		return;
+	m_CursorMode = CursorMode;
 	m_Drag = DRAG_NONE;
-	m_OverWindow = false;
-	m_HavePrevMouse = false;
-	if(!ManagedElsewhere())
-		Input()->MouseModeRelative();
-	SDL_ShowCursor(SDL_ENABLE);
-	SDL_SetCursor(SDL_GetDefaultCursor());
-	// Give the keyboard back to the game.
-	m_WebView.FocusGame();
+	const bool Managed = ManagedElsewhere();
+	if(CursorMode)
+	{
+		if(!Managed)
+			Input()->MouseModeAbsolute();
+		// The cursor appears in the middle of the window.
+		const CUIRect *pScreen = Ui()->Screen();
+		int ClientW = 0, ClientH = 0;
+		if(m_WebView.ClientSize(&ClientW, &ClientH))
+		{
+			const float Height = m_Shaded ? TITLE_H : m_H;
+			m_WebView.WarpCursorPx((int)((m_X + m_W * 0.5f) * ClientW / pScreen->w), (int)((m_Y + Height * 0.5f) * ClientH / pScreen->h));
+		}
+		m_WasButtonDown = m_WebView.LeftButtonDown();
+	}
+	else
+	{
+		if(!Managed)
+			Input()->MouseModeRelative();
+		SDL_ShowCursor(SDL_ENABLE);
+		SDL_SetCursor(SDL_GetDefaultCursor());
+		// Give the keyboard back to the game.
+		m_WebView.FocusGame();
+	}
 }
 
 void CBrowserWindow::SetHidden(bool Hidden)
@@ -123,13 +140,29 @@ void CBrowserWindow::SetHidden(bool Hidden)
 		return;
 	m_Hidden = Hidden;
 	if(Hidden)
-		ReleaseMouse();
-	else
-	{
-		m_HavePrevMouse = false;
-		m_WasButtonDown = m_WebView.LeftButtonDown();
-	}
+		SetCursorMode(false);
 	UpdateWebViewBounds();
+}
+
+void CBrowserWindow::HandleHotkey(int Key)
+{
+	if(Key == KEY_7 || Key == '7')
+	{
+		// closed -> open with the cursor; otherwise switch between the game's and the normal cursor
+		if(!m_Open)
+			Open(nullptr);
+		else if(m_Hidden)
+		{
+			SetHidden(false);
+			SetCursorMode(true);
+		}
+		else
+			SetCursorMode(!m_CursorMode);
+	}
+	else if(m_Open)
+	{
+		SetHidden(!m_Hidden);
+	}
 }
 
 void CBrowserWindow::Open(const char *pUrl)
@@ -142,7 +175,6 @@ void CBrowserWindow::Open(const char *pUrl)
 	m_Open = true;
 	m_Hidden = false;
 	m_Shaded = false;
-	m_HavePrevMouse = false;
 	// The click that opened the window (e.g. in the launcher panel) must not count as a click inside it.
 	m_WasButtonDown = m_WebView.LeftButtonDown();
 	m_WebView.Ensure();
@@ -165,14 +197,15 @@ void CBrowserWindow::Open(const char *pUrl)
 	}
 	ClampToScreen();
 	UpdateWebViewBounds();
+	SetCursorMode(true);
 }
 
 void CBrowserWindow::Close()
 {
 	if(!m_Open)
 		return;
+	SetCursorMode(false);
 	m_Open = false;
-	ReleaseMouse();
 	// Stop video and sound, the next Open() starts at the home page again.
 	m_WebView.Navigate("about:blank");
 	UpdateWebViewBounds();
@@ -219,16 +252,10 @@ void CBrowserWindow::ClampToScreen()
 	m_Y = std::clamp(m_Y, 0.0f, pScreen->h - (m_Shaded ? TITLE_H : m_H));
 }
 
-void CBrowserWindow::GetOpacitySlider(float *pX, float *pW) const
+void CBrowserWindow::GetVolumeSlider(float *pX, float *pW) const
 {
 	*pW = SLIDER_W;
 	*pX = m_X + m_W - 98.0f - 10.0f - SLIDER_W;
-}
-
-bool CBrowserWindow::IsNearWindow(vec2 Pos) const
-{
-	const float Height = m_Shaded ? TITLE_H : m_H;
-	return Pos.x >= m_X - NEAR_DISTANCE && Pos.x <= m_X + m_W + NEAR_DISTANCE && Pos.y >= m_Y - NEAR_DISTANCE && Pos.y <= m_Y + Height + NEAR_DISTANCE;
 }
 
 int CBrowserWindow::HitTest(vec2 Pos, int *pEdges) const
@@ -260,9 +287,9 @@ int CBrowserWindow::HitTest(vec2 Pos, int *pEdges) const
 		}
 
 		float SliderX, SliderW;
-		GetOpacitySlider(&SliderX, &SliderW);
+		GetVolumeSlider(&SliderX, &SliderW);
 		if(Pos.x >= SliderX - 4.0f && Pos.x <= SliderX + SliderW + 4.0f && Pos.y >= m_Y + 4.0f && Pos.y <= m_Y + TITLE_H - 4.0f)
-			return HIT_OPACITY;
+			return HIT_VOLUME;
 	}
 
 	if(!m_Shaded && !m_Maximized)
@@ -298,12 +325,12 @@ int CBrowserWindow::HitTest(vec2 Pos, int *pEdges) const
 	return HIT_CONTENT;
 }
 
-void CBrowserWindow::SetOpacityFromMouse()
+void CBrowserWindow::SetVolumeFromMouse()
 {
 	float SliderX, SliderW;
-	GetOpacitySlider(&SliderX, &SliderW);
+	GetVolumeSlider(&SliderX, &SliderW);
 	const float Fraction = std::clamp((m_Mouse.x - SliderX) / SliderW, 0.0f, 1.0f);
-	g_Config.m_ClBrowserOpacity = MIN_OPACITY + (int)std::lround(Fraction * (100 - MIN_OPACITY));
+	g_Config.m_ClBrowserVolume = (int)std::lround(Fraction * 100.0f);
 }
 
 void CBrowserWindow::HandlePress()
@@ -312,8 +339,8 @@ void CBrowserWindow::HandlePress()
 	const int Hit = HitTest(m_Mouse, &Edges);
 	if(Hit == HIT_NONE)
 	{
-		// A click in the game: the keyboard belongs to the game again.
-		m_WebView.FocusGame();
+		// A click in the game: back to aiming (this click is swallowed).
+		SetCursorMode(false);
 		return;
 	}
 
@@ -340,9 +367,9 @@ void CBrowserWindow::HandlePress()
 	case HIT_HOME:
 		Navigate(g_Config.m_ClBrowserUrl);
 		return;
-	case HIT_OPACITY:
-		m_Drag = DRAG_OPACITY;
-		SetOpacityFromMouse();
+	case HIT_VOLUME:
+		m_Drag = DRAG_VOLUME;
+		SetVolumeFromMouse();
 		return;
 	case HIT_TITLE:
 	case HIT_RESIZE:
@@ -396,39 +423,47 @@ bool CBrowserWindow::OnInput(const IInput::CEvent &Event)
 {
 	const bool Press = (Event.m_Flags & IInput::FLAG_PRESS) != 0;
 
-	if(Event.m_Key == KEY_7 && Press && (Event.m_Flags & IInput::FLAG_REPEAT) == 0)
+	if((Event.m_Key == KEY_7 || Event.m_Key == KEY_6) && Press && (Event.m_Flags & IInput::FLAG_REPEAT) == 0)
 	{
 		const bool Ctrl = Input()->KeyIsPressed(KEY_LCTRL) || Input()->KeyIsPressed(KEY_RCTRL);
 		const bool Shift = Input()->KeyIsPressed(KEY_LSHIFT) || Input()->KeyIsPressed(KEY_RSHIFT);
 		if(Ctrl && Shift && !GameClient()->m_Chat.IsActive() && !GameClient()->m_GameConsole.IsActive())
 		{
-			// closed -> open; open -> hidden (keeps playing sound) -> shown again
-			if(!m_Open)
-				Open(nullptr);
-			else
-				SetHidden(!m_Hidden);
+			HandleHotkey(Event.m_Key == KEY_7 ? '7' : '6');
 			return true;
 		}
 	}
 
-	// Clicks on the window frame are acted on in OnRender (polled from the OS); here they are only
-	// swallowed so the game does not shoot or hook while the cursor is over the window.
-	if(m_Open && !m_Hidden && (Event.m_Key == KEY_MOUSE_1 || Event.m_Key == KEY_MOUSE_2))
-		return m_OverWindow;
+	if(!m_Open || m_Hidden || !m_CursorMode)
+		return false;
 
+	// Clicks on the window are acted on in OnRender (polled from the OS); here they are only
+	// swallowed so the game does not shoot or hook while the normal cursor is active.
+	if(Event.m_Key == KEY_MOUSE_1 || Event.m_Key == KEY_MOUSE_2)
+		return true;
+
+	if(Event.m_Key == KEY_ESCAPE && Press)
+	{
+		SetCursorMode(false);
+		return true;
+	}
 	return false;
 }
 
 void CBrowserWindow::OnRender()
 {
+	// Hotkeys pressed while the page had the keyboard focus.
+	if(const int Hotkey = m_WebView.TakeHotkey())
+		HandleHotkey(Hotkey);
+
 	if(!m_Open || m_Hidden)
 		return;
 
 	// The game menu owns the mouse and the screen: the window waits until it is closed.
 	if(GameClient()->m_Menus.IsActive())
 	{
-		m_OverWindow = false;
-		m_HavePrevMouse = false;
+		m_CursorMode = false;
+		m_Drag = DRAG_NONE;
 		UpdateWebViewBounds();
 		return;
 	}
@@ -448,7 +483,6 @@ void CBrowserWindow::OnRender()
 
 	const bool Foreground = m_WebView.GameForeground();
 	const bool Managed = ManagedElsewhere();
-	// The launcher panel (Ctrl+Shift+8) works with the captured mouse, so the window stays out of its way.
 	const bool LauncherActive = GameClient()->m_BrowserLauncher.IsActive();
 
 	// The left button is polled from the OS: presses over the window frame are handled here, and a
@@ -458,7 +492,10 @@ void CBrowserWindow::OnRender()
 	m_WasButtonDown = ButtonDown;
 	if(!ButtonDown)
 		m_Drag = DRAG_NONE;
-	if(Pressed && m_MouseValid && Foreground && !LauncherActive)
+	// The launcher panel (Ctrl+Shift+8) needs the captured mouse for itself.
+	if(LauncherActive && m_CursorMode)
+		SetCursorMode(false);
+	if(Pressed && m_CursorMode && m_MouseValid && Foreground)
 		HandlePress();
 	if(!m_Open)
 		return;
@@ -471,9 +508,9 @@ void CBrowserWindow::OnRender()
 			m_X = m_aDragStartRect[0] + Delta.x;
 			m_Y = m_aDragStartRect[1] + Delta.y;
 		}
-		else if(m_Drag == DRAG_OPACITY)
+		else if(m_Drag == DRAG_VOLUME)
 		{
-			SetOpacityFromMouse();
+			SetVolumeFromMouse();
 		}
 		else
 		{
@@ -498,64 +535,20 @@ void CBrowserWindow::OnRender()
 	ClampToScreen();
 
 	int Edges = 0;
-	m_Hover = (m_MouseValid && Foreground && !LauncherActive) ? HitTest(m_Mouse, &Edges) : HIT_NONE;
-	m_OverWindow = m_Hover != HIT_NONE || m_Drag != DRAG_NONE;
-	const bool Near = m_MouseValid && Foreground && IsNearWindow(m_Mouse);
+	m_Hover = (m_CursorMode && m_MouseValid && Foreground) ? HitTest(m_Mouse, &Edges) : HIT_NONE;
 
-	if(LauncherActive)
+	if(m_CursorMode && Foreground && !Managed)
 	{
-		m_HavePrevMouse = false;
-		Input()->MouseModeRelative();
-	}
-	else if(Foreground && !Managed)
-	{
-		// A free mouse: the system cursor is only visible near the window, everywhere else the mouse
-		// still aims. Aiming is fed from the cursor movement because the game only reads relative
-		// mouse motion in its captured mode.
+		// Normal cursor: free mouse, the tee keeps its current aim.
 		Input()->MouseModeAbsolute();
-		if(m_MouseValid)
-		{
-			if(m_HavePrevMouse && !m_OverWindow)
-			{
-				const ivec2 Delta = m_MousePx - m_PrevMousePx;
-				if(Delta.x != 0 || Delta.y != 0)
-					GameClient()->m_Controls.OnCursorMove((float)Delta.x, (float)Delta.y, IInput::CURSOR_MOUSE);
-			}
-			m_PrevMousePx = m_MousePx;
-			m_HavePrevMouse = true;
-
-			// Never let the cursor get stuck on a screen edge while aiming: put it back in the middle.
-			int ClientW = 0, ClientH = 0;
-			if(!m_OverWindow && !Near && m_WebView.ClientSize(&ClientW, &ClientH))
-			{
-				constexpr int EDGE_MARGIN = 50;
-				if(m_MousePx.x < EDGE_MARGIN || m_MousePx.y < EDGE_MARGIN || m_MousePx.x > ClientW - EDGE_MARGIN || m_MousePx.y > ClientH - EDGE_MARGIN)
-				{
-					m_WebView.WarpCursorPx(ClientW / 2, ClientH / 2);
-					m_PrevMousePx = ivec2(ClientW / 2, ClientH / 2);
-				}
-			}
-		}
-		SDL_ShowCursor(Near || m_OverWindow ? SDL_ENABLE : SDL_DISABLE);
-		if(Near || m_OverWindow)
-			ApplyCursor(m_Hover, Edges);
-	}
-	else
-	{
-		m_HavePrevMouse = false;
-		if(Managed)
-		{
-			SDL_ShowCursor(SDL_ENABLE);
-			if(m_OverWindow)
-				ApplyCursor(m_Hover, Edges);
-		}
+		SDL_ShowCursor(SDL_ENABLE);
+		ApplyCursor(m_Hover, Edges);
 	}
 
-	m_WebView.SetOpacity(g_Config.m_ClBrowserOpacity);
+	m_WebView.SetVolume(g_Config.m_ClBrowserVolume);
 
-	// Frame drawing. The frame follows the opacity setting, but never gets too faint to use.
-	const float Opacity = std::clamp(g_Config.m_ClBrowserOpacity / 100.0f, 0.0f, 1.0f);
-	const float Chrome = std::max(Opacity, 0.55f);
+	// Frame drawing.
+	const float Chrome = 1.0f;
 	const ColorRGBA Theme = ThemeColor();
 	const float Height = m_Shaded ? TITLE_H : m_H;
 
@@ -576,7 +569,7 @@ void CBrowserWindow::OnRender()
 	Frame.h = Height;
 	Frame.Draw(ColorRGBA(0.11f, 0.11f, 0.13f, 0.98f * Chrome), IGraphics::CORNER_ALL, 9.0f);
 
-	if(m_OverWindow)
+	if(m_CursorMode)
 	{
 		CUIRect Accent;
 		Accent.x = m_X + 14.0f;
@@ -669,7 +662,7 @@ void CBrowserWindow::OnRender()
 	for(int i = 0; i < 3; ++i)
 	{
 		Graphics()->QuadsBegin();
-		const bool Dim = !m_OverWindow && !AnyLightHot;
+		const bool Dim = !m_CursorMode && !AnyLightHot;
 		Graphics()->SetColor(ColorRGBA(aLights[i].r, aLights[i].g, aLights[i].b, (Dim ? 0.55f : 1.0f) * Chrome));
 		Graphics()->DrawCircle(m_X + 16.0f + 18.0f * i, CenterY, LIGHT_R, 20);
 		Graphics()->QuadsEnd();
@@ -701,10 +694,10 @@ void CBrowserWindow::OnRender()
 		TextRender()->Text(Button.x + (Button.w - GlyphW) * 0.5f, Button.y + (Button.h - 10.0f) * 0.5f - 0.5f, 10.0f, apNav[i], -1.0f);
 	}
 
-	// Opacity slider: drag the knob, left is see-through, right is solid.
+	// Volume slider: drag the knob, left is silent, right is full volume.
 	float SliderX, SliderW;
-	GetOpacitySlider(&SliderX, &SliderW);
-	const float Fraction = std::clamp((g_Config.m_ClBrowserOpacity - MIN_OPACITY) / (float)(100 - MIN_OPACITY), 0.0f, 1.0f);
+	GetVolumeSlider(&SliderX, &SliderW);
+	const float Fraction = std::clamp(g_Config.m_ClBrowserVolume / 100.0f, 0.0f, 1.0f);
 	CUIRect Track;
 	Track.x = SliderX;
 	Track.y = CenterY - 1.5f;
@@ -715,19 +708,22 @@ void CBrowserWindow::OnRender()
 	Track.Draw(ColorRGBA(Theme.r, Theme.g, Theme.b, 0.9f), IGraphics::CORNER_ALL, 1.5f);
 	Graphics()->TextureClear();
 	Graphics()->QuadsBegin();
-	Graphics()->SetColor(ColorRGBA(1.0f, 1.0f, 1.0f, (m_Hover == HIT_OPACITY || m_Drag == DRAG_OPACITY) ? 1.0f : 0.8f));
+	Graphics()->SetColor(ColorRGBA(1.0f, 1.0f, 1.0f, (m_Hover == HIT_VOLUME || m_Drag == DRAG_VOLUME) ? 1.0f : 0.8f));
 	Graphics()->DrawCircle(SliderX + SliderW * Fraction, CenterY, 4.5f, 14);
 	Graphics()->QuadsEnd();
 
+	TextRender()->TextColor(1.0f, 1.0f, 1.0f, 0.55f);
+	TextRender()->Text(SliderX - 20.0f, CenterY - 4.5f, 8.0f, "vol", -1.0f);
+
 	// Page title in the middle of the title bar.
 	const float TitleLeft = m_X + 70.0f;
-	const float TitleRight = SliderX - 8.0f;
+	const float TitleRight = SliderX - 26.0f;
 	if(TitleRight > TitleLeft + 20.0f)
 	{
 		const char *pTitle = m_aTitle[0] != '\0' ? m_aTitle : "Browser";
 		const float TitleW = TitleRight - TitleLeft;
 		const float TextW = (std::min)(TextRender()->TextWidth(11.0f, pTitle, -1, -1.0f), TitleW);
-		TextRender()->TextColor(1.0f, 1.0f, 1.0f, m_OverWindow ? 0.9f : 0.6f);
+		TextRender()->TextColor(1.0f, 1.0f, 1.0f, m_CursorMode ? 0.9f : 0.6f);
 		TextRender()->Text(TitleLeft + (TitleW - TextW) * 0.5f, CenterY - 6.5f, 11.0f, pTitle, TitleW);
 	}
 	TextRender()->TextColor(1.0f, 1.0f, 1.0f, 1.0f);
