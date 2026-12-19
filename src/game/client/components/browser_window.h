@@ -32,6 +32,7 @@ class CBrowserWindow : public CComponent
 		HIT_RELOAD,
 		HIT_HOME,
 		HIT_VOLUME,
+		HIT_OPACITY,
 		HIT_TITLE,
 		HIT_CONTENT,
 		HIT_RESIZE,
@@ -51,6 +52,7 @@ class CBrowserWindow : public CComponent
 		DRAG_MOVE,
 		DRAG_RESIZE,
 		DRAG_VOLUME,
+		DRAG_OPACITY,
 	};
 
 	bool m_Open = false;
@@ -59,6 +61,7 @@ class CBrowserWindow : public CComponent
 	bool m_Maximized = false;
 	bool m_NeedsHomeNavigation = true;
 	bool m_WasButtonDown = false;
+	int m_WheelNotches = 0; // mouse wheel steps to forward to the page
 	bool m_CursorMode = false; // the normal system cursor is active (instead of aiming)
 
 	float m_X = 24.0f;
@@ -81,6 +84,8 @@ class CBrowserWindow : public CComponent
 
 	bool ManagedElsewhere() const;
 	void GetVolumeSlider(float *pX, float *pW) const;
+	void GetOpacitySlider(float *pX, float *pW) const;
+	void SetOpacityFromMouse();
 	int HitTest(vec2 Pos, int *pEdges) const;
 	void ClampToScreen();
 	void SetCursorMode(bool CursorMode);

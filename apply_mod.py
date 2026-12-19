@@ -48,7 +48,10 @@ replace_once("src/engine/shared/config_variables.h",
              'MACRO_CONFIG_INT(ClVfxMotes, cl_vfx_motes, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Slowly drifting glowing particles on the screen")\n'
              'MACRO_CONFIG_STR(ClLauncherUrl, cl_launcher_url, 256, "https://www.google.com", CFGFLAG_CLIENT | CFGFLAG_SAVE, "Page opened by the in-game quick launcher (http/https only)")\n'
              'MACRO_CONFIG_STR(ClBrowserUrl, cl_browser_url, 256, "https://www.youtube.com", CFGFLAG_CLIENT | CFGFLAG_SAVE, "Home page of the in-game mini browser window (http/https only)")\n'
-             'MACRO_CONFIG_INT(ClBrowserVolume, cl_browser_volume, 100, 0, 100, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Volume of the in-game mini browser window in percent")\n')
+             'MACRO_CONFIG_INT(ClBrowserVolume, cl_browser_volume, 100, 0, 100, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Volume of the in-game mini browser window in percent")\n'
+             'MACRO_CONFIG_INT(ClBrowserOpacity, cl_browser_opacity, 100, 30, 100, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Opacity of the in-game mini browser page in percent (see-through mode)")\n'
+             'MACRO_CONFIG_INT(ClBrowserComposition, cl_browser_composition, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "See-through mini browser (DirectComposition), 0 = plain child window")\n')
+
 # build system
 replace_once("CMakeLists.txt",
              "components/globe_overlay.h\n",

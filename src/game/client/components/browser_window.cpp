@@ -25,10 +25,10 @@ constexpr float BORDER = 8.0f; // frame around the page, also the grab zone for 
 constexpr float OUTER_GRAB = 7.0f; // resizing also works this far outside of the window
 constexpr float CORNER_GRAB = 20.0f;
 constexpr float TITLE_H = 28.0f;
-constexpr float MIN_W = 300.0f;
+constexpr float MIN_W = 350.0f;
 constexpr float MIN_H = 160.0f;
 constexpr float LIGHT_R = 6.0f;
-constexpr float SLIDER_W = 54.0f;
+constexpr float SLIDER_W = 44.0f;
 
 ColorRGBA ThemeColor()
 {
@@ -125,6 +125,8 @@ void CBrowserWindow::SetCursorMode(bool CursorMode)
 	}
 	else
 	{
+		m_WebView.ResetMouse();
+		m_WheelNotches = 0;
 		if(!Managed)
 			Input()->MouseModeRelative();
 		SDL_ShowCursor(SDL_ENABLE);
@@ -258,6 +260,22 @@ void CBrowserWindow::GetVolumeSlider(float *pX, float *pW) const
 	*pX = m_X + m_W - 98.0f - 10.0f - SLIDER_W;
 }
 
+void CBrowserWindow::GetOpacitySlider(float *pX, float *pW) const
+{
+	float VolumeX, VolumeW;
+	GetVolumeSlider(&VolumeX, &VolumeW);
+	*pW = SLIDER_W;
+	*pX = VolumeX - 34.0f - SLIDER_W;
+}
+
+void CBrowserWindow::SetOpacityFromMouse()
+{
+	float SliderX, SliderW;
+	GetOpacitySlider(&SliderX, &SliderW);
+	const float Fraction = std::clamp((m_Mouse.x - SliderX) / SliderW, 0.0f, 1.0f);
+	g_Config.m_ClBrowserOpacity = 30 + (int)std::lround(Fraction * 70.0f);
+}
+
 int CBrowserWindow::HitTest(vec2 Pos, int *pEdges) const
 {
 	*pEdges = 0;
@@ -290,6 +308,12 @@ int CBrowserWindow::HitTest(vec2 Pos, int *pEdges) const
 		GetVolumeSlider(&SliderX, &SliderW);
 		if(Pos.x >= SliderX - 4.0f && Pos.x <= SliderX + SliderW + 4.0f && Pos.y >= m_Y + 4.0f && Pos.y <= m_Y + TITLE_H - 4.0f)
 			return HIT_VOLUME;
+		if(m_WebView.IsComposition())
+		{
+			GetOpacitySlider(&SliderX, &SliderW);
+			if(Pos.x >= SliderX - 4.0f && Pos.x <= SliderX + SliderW + 4.0f && Pos.y >= m_Y + 4.0f && Pos.y <= m_Y + TITLE_H - 4.0f)
+				return HIT_OPACITY;
+		}
 	}
 
 	if(!m_Shaded && !m_Maximized)
@@ -371,6 +395,10 @@ void CBrowserWindow::HandlePress()
 		m_Drag = DRAG_VOLUME;
 		SetVolumeFromMouse();
 		return;
+	case HIT_OPACITY:
+		m_Drag = DRAG_OPACITY;
+		SetOpacityFromMouse();
+		return;
 	case HIT_TITLE:
 	case HIT_RESIZE:
 		if(Hit == HIT_TITLE && m_Maximized)
@@ -398,7 +426,10 @@ void CBrowserWindow::ApplyCursor(int Hit, int Edges)
 	if(m_Drag == DRAG_RESIZE)
 		Edges = m_ResizeEdges;
 	if(Hit == HIT_CONTENT && m_Drag == DRAG_NONE)
-		return; // the web page picks its own cursor (hand over links, text beam, ...)
+	{
+		m_WebView.ApplyContentCursor();
+		return;
+	} // the web page picks its own cursor (hand over links, text beam, ...)
 
 	if(Hit == HIT_RESIZE || m_Drag == DRAG_RESIZE)
 	{
@@ -442,6 +473,13 @@ bool CBrowserWindow::OnInput(const IInput::CEvent &Event)
 	if(Event.m_Key == KEY_MOUSE_1 || Event.m_Key == KEY_MOUSE_2)
 		return true;
 
+	// The wheel scrolls the page while the cursor is over it (instead of zooming the game).
+	if(m_WebView.IsComposition() && m_Hover == HIT_CONTENT && Press && (Event.m_Key == KEY_MOUSE_WHEEL_UP || Event.m_Key == KEY_MOUSE_WHEEL_DOWN))
+	{
+		m_WheelNotches += Event.m_Key == KEY_MOUSE_WHEEL_UP ? 1 : -1;
+		return true;
+	}
+
 	if(Event.m_Key == KEY_ESCAPE && Press)
 	{
 		SetCursorMode(false);
@@ -471,7 +509,7 @@ void CBrowserWindow::OnRender()
 	Ui()->MapScreen();
 	UpdateMouse();
 
-	m_WebView.Ensure();
+	m_WebView.Ensure(g_Config.m_ClBrowserComposition != 0);
 	if(m_WebView.Title()[0] != '\0')
 		str_copy(m_aTitle, m_WebView.Title());
 	if(m_WebView.HasFailed())
@@ -512,6 +550,10 @@ void CBrowserWindow::OnRender()
 		{
 			SetVolumeFromMouse();
 		}
+		else if(m_Drag == DRAG_OPACITY)
+		{
+			SetOpacityFromMouse();
+		}
 		else
 		{
 			float Left = m_aDragStartRect[0];
@@ -546,6 +588,17 @@ void CBrowserWindow::OnRender()
 	}
 
 	m_WebView.SetVolume(g_Config.m_ClBrowserVolume);
+	m_WebView.SetOpacity(g_Config.m_ClBrowserOpacity);
+
+	// See-through mode: the page does not get the mouse by itself, the game forwards it.
+	if(m_WebView.IsComposition())
+	{
+		int PxX = 0, PxY = 0;
+		const bool InContent = m_CursorMode && Foreground && m_MouseValid && m_Drag == DRAG_NONE && m_Hover == HIT_CONTENT && m_WebView.CursorPx(&PxX, &PxY);
+		m_WebView.CursorPx(&PxX, &PxY);
+		m_WebView.ForwardMouse(InContent, PxX, PxY, m_CursorMode && Foreground ? m_WebView.MouseButtons() : 0, m_WheelNotches);
+		m_WheelNotches = 0;
+	}
 
 	// Frame drawing.
 	const float Chrome = 1.0f;
@@ -554,20 +607,48 @@ void CBrowserWindow::OnRender()
 
 	Graphics()->BlendNormal();
 
-	// Soft shadow, frame and title bar.
-	CUIRect Shadow;
-	Shadow.x = m_X - 3.0f;
-	Shadow.y = m_Y - 1.0f;
-	Shadow.w = m_W + 6.0f;
-	Shadow.h = Height + 8.0f;
-	Shadow.Draw(ColorRGBA(0.0f, 0.0f, 0.0f, 0.28f * Chrome), IGraphics::CORNER_ALL, 12.0f);
+	const bool See = m_WebView.IsComposition() && m_WebView.IsReady() && !m_Shaded;
+	const float Alpha = See ? std::clamp(g_Config.m_ClBrowserOpacity / 100.0f, 0.35f, 1.0f) : 1.0f;
 
-	CUIRect Frame;
-	Frame.x = m_X;
-	Frame.y = m_Y;
-	Frame.w = m_W;
-	Frame.h = Height;
-	Frame.Draw(ColorRGBA(0.11f, 0.11f, 0.13f, 0.98f * Chrome), IGraphics::CORNER_ALL, 9.0f);
+	if(!See)
+	{
+		// Soft shadow, frame and title bar.
+		CUIRect Shadow;
+		Shadow.x = m_X - 3.0f;
+		Shadow.y = m_Y - 1.0f;
+		Shadow.w = m_W + 6.0f;
+		Shadow.h = Height + 8.0f;
+		Shadow.Draw(ColorRGBA(0.0f, 0.0f, 0.0f, 0.28f * Chrome), IGraphics::CORNER_ALL, 12.0f);
+
+		CUIRect Frame;
+		Frame.x = m_X;
+		Frame.y = m_Y;
+		Frame.w = m_W;
+		Frame.h = Height;
+		Frame.Draw(ColorRGBA(0.11f, 0.11f, 0.13f, 0.98f * Chrome), IGraphics::CORNER_ALL, 9.0f);
+	}
+	else
+	{
+		// The page is see-through: only the border pieces are drawn, the middle stays empty.
+		const ColorRGBA FrameColor(0.11f, 0.11f, 0.13f, 0.98f * Alpha);
+		CUIRect Piece;
+		Piece.x = m_X;
+		Piece.y = m_Y;
+		Piece.w = m_W;
+		Piece.h = TITLE_H;
+		Piece.Draw(FrameColor, IGraphics::CORNER_T, 9.0f);
+		Piece.y = m_Y + TITLE_H;
+		Piece.w = BORDER;
+		Piece.h = m_H - TITLE_H - BORDER;
+		Piece.Draw(FrameColor, IGraphics::CORNER_NONE, 0.0f);
+		Piece.x = m_X + m_W - BORDER;
+		Piece.Draw(FrameColor, IGraphics::CORNER_NONE, 0.0f);
+		Piece.x = m_X;
+		Piece.y = m_Y + m_H - BORDER;
+		Piece.w = m_W;
+		Piece.h = BORDER;
+		Piece.Draw(FrameColor, IGraphics::CORNER_B, 9.0f);
+	}
 
 	if(m_CursorMode)
 	{
@@ -587,7 +668,8 @@ void CBrowserWindow::OnRender()
 		Content.y = m_Y + TITLE_H;
 		Content.w = m_W - 2.0f * BORDER;
 		Content.h = m_H - TITLE_H - BORDER;
-		Content.Draw(ColorRGBA(0.04f, 0.04f, 0.05f, 1.0f), IGraphics::CORNER_NONE, 0.0f);
+		if(!See)
+			Content.Draw(ColorRGBA(0.04f, 0.04f, 0.05f, 1.0f), IGraphics::CORNER_NONE, 0.0f);
 		if(m_aStatus[0] != '\0')
 		{
 			const float TextW = TextRender()->TextWidth(11.0f, m_aStatus, -1, Content.w - 16.0f);
@@ -715,9 +797,28 @@ void CBrowserWindow::OnRender()
 	TextRender()->TextColor(1.0f, 1.0f, 1.0f, 0.55f);
 	TextRender()->Text(SliderX - 20.0f, CenterY - 4.5f, 8.0f, "vol", -1.0f);
 
+	if(m_WebView.IsComposition())
+	{
+		// Opacity slider: the page itself (video included) becomes see-through to the left.
+		GetOpacitySlider(&SliderX, &SliderW);
+		const float OpacityFraction = std::clamp((g_Config.m_ClBrowserOpacity - 30) / 70.0f, 0.0f, 1.0f);
+		Track.x = SliderX;
+		Track.w = SliderW;
+		Track.Draw(ColorRGBA(1.0f, 1.0f, 1.0f, 0.18f), IGraphics::CORNER_ALL, 1.5f);
+		Track.w = SliderW * OpacityFraction;
+		Track.Draw(ColorRGBA(Theme.r, Theme.g, Theme.b, 0.9f), IGraphics::CORNER_ALL, 1.5f);
+		Graphics()->TextureClear();
+		Graphics()->QuadsBegin();
+		Graphics()->SetColor(ColorRGBA(1.0f, 1.0f, 1.0f, (m_Hover == HIT_OPACITY || m_Drag == DRAG_OPACITY) ? 1.0f : 0.8f));
+		Graphics()->DrawCircle(SliderX + SliderW * OpacityFraction, CenterY, 4.5f, 14);
+		Graphics()->QuadsEnd();
+		TextRender()->TextColor(1.0f, 1.0f, 1.0f, 0.55f);
+		TextRender()->Text(SliderX - 20.0f, CenterY - 4.5f, 8.0f, "opa", -1.0f);
+	}
+
 	// Page title in the middle of the title bar.
 	const float TitleLeft = m_X + 70.0f;
-	const float TitleRight = SliderX - 26.0f;
+	const float TitleRight = (m_WebView.IsComposition() ? SliderX : SliderX) - 26.0f;
 	if(TitleRight > TitleLeft + 20.0f)
 	{
 		const char *pTitle = m_aTitle[0] != '\0' ? m_aTitle : "Browser";
