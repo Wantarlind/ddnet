@@ -34,6 +34,7 @@ jobs:
           grep -q "cl_launcher_url" src/engine/shared/config_variables.h
           grep -q "&m_BrowserWindow" src/game/client/gameclient.cpp
           grep -q "DDNET_HAS_WEBVIEW2" CMakeLists.txt
+          grep -q "&m_Stata" src/game/client/gameclient.cpp
           echo "Mod applied: globe, effects, theme, launcher and screen fx are in the source"
 
       - name: Install Vulkan SDK

@@ -78,4 +78,57 @@ replace_once(GC, "&m_Hud,", "&m_ScreenFx,\n\t\t\t\t\t      &m_Hud,")
 # input stack (must run before the render-stack edit below, which also contains "&m_GlobeOverlay,"): right behind the globe overlay, before special binds
 replace_once(GC, "&m_GlobeOverlay,\n", "&m_GlobeOverlay,\n\t\t\t\t\t\t  &m_BrowserLauncher,\n\t\t\t\t\t\t  &m_BrowserWindow,\n")
 replace_once(GC, "&m_GlobeOverlay});", "&m_GlobeOverlay,\n\t\t\t\t\t      &m_BrowserWindow,\n\t\t\t\t\t      &m_BrowserLauncher});")
+# ---- console command `stata` (weather in Chisinau) ----
+replace_once("CMakeLists.txt",
+             "components/globe_overlay.h\n",
+             "components/globe_overlay.h\n    components/stata.cpp\n    components/stata.h\n")
+replace_once("src/game/client/gameclient.h",
+             '#include "components/globe_overlay.h"\n',
+             '#include "components/globe_overlay.h"\n#include "components/stata.h"\n')
+replace_once("src/game/client/gameclient.h",
+             "\tCGlobeOverlay m_GlobeOverlay;\n",
+             "\tCGlobeOverlay m_GlobeOverlay;\n\tCStata m_Stata;\n")
+replace_once(GC, "&m_Hud,", "&m_Stata,\n\t\t\t\t\t      &m_Hud,")
+
+# ASCII drawings need fixed-width cells, the console font is proportional
+CH = "src/game/client/components/console.h"
+CC = "src/game/client/components/console.cpp"
+replace_once(CH, "\t\t\tsize_t m_Length;\n\t\t\tchar m_aText[1];\n",
+             "\t\t\tsize_t m_Length;\n\t\t\tbool m_Art;\n\t\t\tchar m_aText[1];\n")
+replace_once(CH, "void PrintLine(const char *pLine, int Len, ColorRGBA PrintColor) REQUIRES(!m_BacklogPendingLock);",
+             "void PrintLine(const char *pLine, int Len, ColorRGBA PrintColor, bool Art = false) REQUIRES(!m_BacklogPendingLock);")
+replace_once(CH, "\tvoid PrintLine(int Type, const char *pLine);\n",
+             "\tvoid PrintLine(int Type, const char *pLine);\n\tvoid PrintArtLine(const char *pLine); // ASCII only, local console\n")
+replace_once(CC, "void CGameConsole::CInstance::PrintLine(const char *pLine, int Len, ColorRGBA PrintColor)\n",
+             "void CGameConsole::CInstance::PrintLine(const char *pLine, int Len, ColorRGBA PrintColor, bool Art)\n")
+replace_once(CC, "\tpEntry->m_Length = Len;\n",
+             "\tpEntry->m_Length = Len;\n\tpEntry->m_Art = Art;\n")
+replace_once(CC, "\tm_pGameConsole->TextRender()->TextEx(&Cursor, pEntry->m_aText, -1);\n\tpEntry->m_YOffset",
+             "\t// an art line is always exactly one row\n"
+             "\tm_pGameConsole->TextRender()->TextEx(&Cursor, pEntry->m_Art ? \" \" : pEntry->m_aText, -1);\n\tpEntry->m_YOffset")
+replace_once(CC, "\t\t\tTextRender()->TextEx(&EntryCursor, pEntry->m_aText, -1);\n\t\t\tEntryCursor.m_vColorSplits = {};\n",
+             "\t\t\tif(pEntry->m_Art)\n"
+             "\t\t\t{\n"
+             "\t\t\t\t// draw every character centered in its own cell, so the columns line up\n"
+             "\t\t\t\tconst float CellWidth = TextRender()->TextWidth(FONT_SIZE, \"0\") * 0.85f;\n"
+             "\t\t\t\tfor(int i = 0; pEntry->m_aText[i] != '\\0'; ++i)\n"
+             "\t\t\t\t{\n"
+             "\t\t\t\t\tif(pEntry->m_aText[i] == ' ')\n"
+             "\t\t\t\t\t\tcontinue;\n"
+             "\t\t\t\t\tconst char aChar[2] = {pEntry->m_aText[i], '\\0'};\n"
+             "\t\t\t\t\tconst float CharWidth = TextRender()->TextWidth(FONT_SIZE, aChar);\n"
+             "\t\t\t\t\tTextRender()->Text(i * CellWidth + (CellWidth - CharWidth) / 2.0f, y - OffsetY, FONT_SIZE, aChar);\n"
+             "\t\t\t\t}\n"
+             "\t\t\t\tEntryCursor.m_CalculateSelectionMode = TEXT_CURSOR_SELECTION_MODE_NONE;\n"
+             "\t\t\t}\n"
+             "\t\t\telse\n"
+             "\t\t\t\tTextRender()->TextEx(&EntryCursor, pEntry->m_aText, -1);\n"
+             "\t\t\tEntryCursor.m_vColorSplits = {};\n")
+replace_once(CC, "\t\t\tif(pConsole->m_CurSelStart != pConsole->m_CurSelEnd)\n\t\t\t{\n\t\t\t\tif(m_WantsSelectionCopy)",
+             "\t\t\tif(!pEntry->m_Art && pConsole->m_CurSelStart != pConsole->m_CurSelEnd)\n\t\t\t{\n\t\t\t\tif(m_WantsSelectionCopy)")
+replace_once(CC, "void CGameConsole::PrintLine(int Type, const char *pLine)\n",
+             "void CGameConsole::PrintArtLine(const char *pLine)\n{\n"
+             "\tm_LocalConsole.PrintLine(pLine, str_length(pLine), TextRender()->DefaultTextColor(), true);\n}\n\n"
+             "void CGameConsole::PrintLine(int Type, const char *pLine)\n")
+
 print("apply_mod.py: all anchors found and applied")
