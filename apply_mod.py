@@ -132,3 +132,32 @@ replace_once(CC, "void CGameConsole::PrintLine(int Type, const char *pLine)\n",
              "void CGameConsole::PrintLine(int Type, const char *pLine)\n")
 
 print("apply_mod.py: all anchors found and applied")
+
+# ---- cl_free_mouse: release the mouse so it can move to another monitor ----
+replace_once("src/engine/shared/config_variables.h",
+             'MACRO_CONFIG_STR(ClLauncherUrl, cl_launcher_url,',
+             'MACRO_CONFIG_INT(ClFreeMouse, cl_free_mouse, 0, 0, 1, CFGFLAG_CLIENT, "Release the mouse so it can move to other windows and monitors")\n'
+             'MACRO_CONFIG_STR(ClLauncherUrl, cl_launcher_url,')
+replace_once(GC, "\t// handle mouse movement\n",
+             "\t// cl_free_mouse: checked every frame because menus, console and focus changes grab the mouse again\n"
+             "\tstatic bool s_MouseFreed = false;\n"
+             "\tif(g_Config.m_ClFreeMouse)\n"
+             "\t{\n"
+             "\t\tif(Input()->IsMouseGrabbed())\n"
+             "\t\t\tInput()->MouseModeAbsolute();\n"
+             "\t\ts_MouseFreed = true;\n"
+             "\t\t// in menus the orange game cursor follows the system mouse, elsewhere the normal cursor is shown\n"
+             "\t\tconst bool GameCursor = m_Menus.IsActive() && !m_GameConsole.IsActive();\n"
+             "\t\tInput()->SetSystemCursorVisible(!GameCursor);\n"
+             "\t\tif(GameCursor)\n"
+             "\t\t\tUi()->SetUpdatedMousePos(Input()->NativeMousePos());\n"
+             "\t}\n"
+             "\telse if(s_MouseFreed)\n"
+             "\t{\n"
+             "\t\ts_MouseFreed = false;\n"
+             "\t\tInput()->SetSystemCursorVisible(true);\n"
+             "\t\tif(!m_GameConsole.IsActive())\n"
+             "\t\t\tInput()->MouseModeRelative();\n"
+             "\t}\n\n"
+             "\t// handle mouse movement\n")
+

@@ -543,6 +543,8 @@ public:
 	void DebugRender(float X, float Y);
 
 	vec2 MousePos() const { return m_MousePos; }
+	// position in window pixels, used while the mouse is not captured (cl_free_mouse)
+	void SetUpdatedMousePos(vec2 Pos) { m_UpdatedMousePos = Pos; }
 	float MouseX() const { return m_MousePos.x; }
 	float MouseY() const { return m_MousePos.y; }
 	vec2 MouseDelta() const { return m_MouseDelta; }

@@ -138,6 +138,8 @@ public:
 
 	bool MouseRelative(float *pX, float *pY) override;
 	void MouseModeAbsolute() override;
+	bool IsMouseGrabbed() const override { return m_InputGrabbed; }
+	void SetSystemCursorVisible(bool Visible) override;
 	void MouseModeRelative() override;
 	vec2 NativeMousePos() const override;
 	bool NativeMousePressed(int Index) const override;

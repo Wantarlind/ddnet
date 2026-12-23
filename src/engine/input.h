@@ -114,6 +114,8 @@ public:
 	virtual bool NativeMousePressed(int Index) const = 0;
 	virtual void MouseModeRelative() = 0;
 	virtual void MouseModeAbsolute() = 0;
+	virtual bool IsMouseGrabbed() const = 0;
+	virtual void SetSystemCursorVisible(bool Visible) = 0;
 	virtual bool MouseRelative(float *pX, float *pY) = 0;
 
 	// touch
