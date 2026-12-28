@@ -1,0 +1,265 @@
+diff --git a/src/engine/shared/config_variables.h b/src/engine/shared/config_variables.h
+index 0ff9990..23a305d 100644
+--- a/src/engine/shared/config_variables.h
++++ b/src/engine/shared/config_variables.h
+@@ -272,6 +272,7 @@ MACRO_CONFIG_INT(ClSkipStartMenu, cl_skip_start_menu, 0, 0, 1, CFGFLAG_CLIENT |
+ // server
+ MACRO_CONFIG_INT(SvWarmup, sv_warmup, 0, 0, 0, CFGFLAG_SERVER, "Number of seconds to do warmup before round starts")
+ MACRO_CONFIG_STR(SvMotd, sv_motd, 900, "", CFGFLAG_SERVER, "Message of the day to display for the clients")
++MACRO_CONFIG_INT(SvBlockHookTime, sv_block_hook_time, 3, 1, 10, CFGFLAG_SERVER, "Block mode: seconds after a hook during which a freeze counts for the hooker")
+ MACRO_CONFIG_STR(SvGametype, sv_gametype, 32, "ddnet", CFGFLAG_SERVER, "Game type (ddnet, mod)")
+ MACRO_CONFIG_INT(SvTournamentMode, sv_tournament_mode, 0, 0, 1, CFGFLAG_SERVER, "Tournament mode. When enabled, players joins the server as spectator")
+ MACRO_CONFIG_INT(SvSpamprotection, sv_spamprotection, 1, 0, 1, CFGFLAG_SERVER, "Spam protection for: team change, chat, skin change, emotes and votes")
+diff --git a/src/game/server/gamecontroller.cpp b/src/game/server/gamecontroller.cpp
+index bfabed1..8c18871 100644
+--- a/src/game/server/gamecontroller.cpp
++++ b/src/game/server/gamecontroller.cpp
+@@ -634,6 +634,8 @@ void IGameController::Snap(int SnappingClient)
+ 		GAMEINFOFLAG_ENTITIES_DDRACE |
+ 		GAMEINFOFLAG_ENTITIES_RACE |
+ 		GAMEINFOFLAG_RACE;
++	if(!ScoreIsTime())
++		GameInfoEx.m_Flags &= ~GAMEINFOFLAG_TIMESCORE;
+ 	GameInfoEx.m_Flags2 = GAMEINFOFLAG2_HUD_DDRACE |
+ 			      GAMEINFOFLAG2_DDRACE_TEAM |
+ 			      GAMEINFOFLAG2_PREDICT_EVENTS;
+diff --git a/src/game/server/gamecontroller.h b/src/game/server/gamecontroller.h
+index edb7fb9..c6239d4 100644
+--- a/src/game/server/gamecontroller.h
++++ b/src/game/server/gamecontroller.h
+@@ -199,6 +199,9 @@ public:
+ 	 */
+ 	virtual CFinishTime SnapMapBestTime(int SnappingClient) { return CFinishTime::Unset(); }
+ 
++	// false if the scoreboard shows points instead of race times
++	virtual bool ScoreIsTime() const { return true; }
++
+ 	// spawn
+ 	virtual bool CanSpawn(int Team, vec2 *pOutPos, int ClientId);
+ 
+diff --git a/src/game/server/gamemodes/mod.cpp b/src/game/server/gamemodes/mod.cpp
+index 39088c3..066eb46 100644
+--- a/src/game/server/gamemodes/mod.cpp
++++ b/src/game/server/gamemodes/mod.cpp
+@@ -1,26 +1,157 @@
+ #include "mod.h"
+ 
++#include <base/io.h>
++#include <base/str.h>
++
+ #include <engine/shared/config.h>
++#include <engine/shared/linereader.h>
++#include <engine/storage.h>
++
++#include <game/server/entities/character.h>
++#include <game/server/gamecontext.h>
++#include <game/server/player.h>
+ 
+-// Exchange this to a string that identifies your game mode.
+-// DM, TDM and CTF are reserved for teeworlds original modes.
+-// DDraceNetwork and TestDDraceNetwork are used by DDNet.
+-#define GAME_TYPE_NAME "Mod"
+-#define TEST_TYPE_NAME "TestMod"
++#define GAME_TYPE_NAME "Block"
++#define TEST_TYPE_NAME "TestBlock"
++#define POINTS_FILE "block_points.txt"
+ 
+ CGameControllerMod::CGameControllerMod(class CGameContext *pGameServer) :
+-	IGameController(pGameServer)
++	CGameControllerDDNet(pGameServer)
+ {
+ 	m_pGameType = g_Config.m_SvTestingCommands ? TEST_TYPE_NAME : GAME_TYPE_NAME;
+-
+-	//m_GameFlags = GAMEFLAG_TEAMS; // GAMEFLAG_TEAMS makes it a two-team gamemode
++	LoadPoints();
+ }
+ 
+ CGameControllerMod::~CGameControllerMod() = default;
+ 
+ void CGameControllerMod::Tick()
+ {
+-	// this is the main part of the gamemode, this function is run every tick
++	CGameControllerDDNet::Tick();
++
++	// remember who is hooking whom
++	for(int i = 0; i < MAX_CLIENTS; i++)
++	{
++		CCharacter *pChr = GameServer()->GetPlayerChar(i);
++		if(!pChr)
++			continue;
++		const int Hooked = pChr->Core()->HookedPlayer();
++		if(Hooked >= 0 && Hooked < MAX_CLIENTS && Hooked != i)
++		{
++			m_aState[Hooked].m_Hooker = i;
++			m_aState[Hooked].m_HookTick = Server()->Tick();
++		}
++	}
++
++	// decide the killer at the moment a tee becomes frozen
++	for(int i = 0; i < MAX_CLIENTS; i++)
++	{
++		CCharacter *pChr = GameServer()->GetPlayerChar(i);
++		if(!pChr)
++			continue;
++		CBlockState &State = m_aState[i];
++		const bool Frozen = pChr->m_FreezeTime > 0 || pChr->Core()->m_DeepFrozen;
++		if(Frozen && !State.m_Frozen)
++		{
++			const int Window = g_Config.m_SvBlockHookTime * Server()->TickSpeed();
++			if(State.m_Hooker >= 0 && Server()->Tick() - State.m_HookTick <= Window)
++				State.m_Killer = State.m_Hooker;
++		}
++		else if(!Frozen)
++		{
++			State.m_Killer = -1; // got out or was saved by a hammer
++		}
++		State.m_Frozen = Frozen;
++	}
++}
++
++int CGameControllerMod::OnCharacterDeath(CCharacter *pVictim, CPlayer *pKiller, int Weapon)
++{
++	const int Victim = pVictim->GetPlayer()->GetCid();
++	// any way of leaving while frozen counts, including spectating or quitting
++	const int Killer = m_aState[Victim].m_Killer;
++	m_aState[Victim] = CBlockState();
++	if(Killer >= 0)
++		GivePoint(Killer, Victim);
++	return CGameControllerDDNet::OnCharacterDeath(pVictim, pKiller, Weapon);
++}
++
++void CGameControllerMod::OnCharacterSpawn(CCharacter *pChr)
++{
++	m_aState[pChr->GetPlayer()->GetCid()] = CBlockState();
++	CGameControllerDDNet::OnCharacterSpawn(pChr);
++}
++
++void CGameControllerMod::OnPlayerDisconnect(CPlayer *pPlayer, const char *pReason)
++{
++	const int ClientId = pPlayer->GetCid();
++	// kill the tee first, so a frozen one still counts
++	CGameControllerDDNet::OnPlayerDisconnect(pPlayer, pReason);
++	Forget(ClientId);
++}
++
++void CGameControllerMod::OnReset()
++{
++	for(CBlockState &State : m_aState)
++		State = CBlockState();
++	CGameControllerDDNet::OnReset();
++}
++
++// the client id can be reused by another player
++void CGameControllerMod::Forget(int ClientId)
++{
++	m_aState[ClientId] = CBlockState();
++	for(CBlockState &State : m_aState)
++	{
++		if(State.m_Hooker == ClientId)
++			State.m_Hooker = -1;
++		if(State.m_Killer == ClientId)
++			State.m_Killer = -1;
++	}
++}
++
++void CGameControllerMod::GivePoint(int Killer, int Victim)
++{
++	if(!GameServer()->m_apPlayers[Killer])
++		return;
++	const int Points = ++m_Points[Server()->ClientName(Killer)];
++	SavePoints();
++
++	char aBuf[128];
++	str_format(aBuf, sizeof(aBuf), "%s заблокировал %s (+1, всего %d)", Server()->ClientName(Killer), Server()->ClientName(Victim), Points);
++	GameServer()->SendChat(-1, TEAM_ALL, aBuf);
++}
++
++int CGameControllerMod::SnapPlayerScore(int SnappingClient, CPlayer *pPlayer)
++{
++	const auto It = m_Points.find(Server()->ClientName(pPlayer->GetCid()));
++	return It == m_Points.end() ? 0 : It->second;
++}
++
++// one line per player: "<points> <name>"
++void CGameControllerMod::LoadPoints()
++{
++	CLineReader Reader;
++	if(!Reader.OpenFile(GameServer()->Storage()->OpenFile(POINTS_FILE, IOFLAG_READ, IStorage::TYPE_SAVE)))
++		return;
++	while(const char *pLine = Reader.Get())
++	{
++		const char *pName = str_find(pLine, " ");
++		if(pName)
++			m_Points[pName + 1] = str_toint(pLine);
++	}
++}
+ 
+-	IGameController::Tick();
++void CGameControllerMod::SavePoints()
++{
++	IOHANDLE File = GameServer()->Storage()->OpenFile(POINTS_FILE, IOFLAG_WRITE, IStorage::TYPE_SAVE);
++	if(!File)
++		return;
++	for(const auto &[Name, Points] : m_Points)
++	{
++		char aBuf[128];
++		str_format(aBuf, sizeof(aBuf), "%d %s", Points, Name.c_str());
++		io_write(File, aBuf, str_length(aBuf));
++		io_write_newline(File);
++	}
++	io_close(File);
+ }
+diff --git a/src/game/server/gamemodes/mod.h b/src/game/server/gamemodes/mod.h
+index d86f02e..e26852b 100644
+--- a/src/game/server/gamemodes/mod.h
++++ b/src/game/server/gamemodes/mod.h
+@@ -1,14 +1,47 @@
+ #ifndef GAME_SERVER_GAMEMODES_MOD_H
+ #define GAME_SERVER_GAMEMODES_MOD_H
+ 
+-#include <game/server/gamecontroller.h>
++#include "ddnet.h"
+ 
+-class CGameControllerMod : public IGameController
++#include <engine/shared/protocol.h>
++
++#include <map>
++#include <string>
++
++// Block mode: hook a tee, it gets frozen, it respawns -> you get a point.
++class CGameControllerMod : public CGameControllerDDNet
+ {
+ public:
+ 	CGameControllerMod(class CGameContext *pGameServer);
+ 	~CGameControllerMod() override;
+ 
+ 	void Tick() override;
++	void OnReset() override;
++	int OnCharacterDeath(class CCharacter *pVictim, class CPlayer *pKiller, int Weapon) override;
++	void OnCharacterSpawn(class CCharacter *pChr) override;
++	void OnPlayerDisconnect(class CPlayer *pPlayer, const char *pReason) override;
++
++	int SnapPlayerScore(int SnappingClient, CPlayer *pPlayer) override;
++	CFinishTime SnapPlayerTime(int SnappingClient, CPlayer *pPlayer) override { return CFinishTime::Unset(); }
++	CFinishTime SnapMapBestTime(int SnappingClient) override { return CFinishTime::Unset(); }
++	bool ScoreIsTime() const override { return false; }
++
++private:
++	struct CBlockState
++	{
++		int m_Hooker = -1; // who hooked this tee last
++		int m_HookTick = 0;
++		int m_Killer = -1; // gets the point if this tee respawns
++		bool m_Frozen = false;
++	};
++	CBlockState m_aState[MAX_CLIENTS];
++
++	// by nickname, so points survive reconnects, map changes and restarts
++	std::map<std::string, int> m_Points;
++
++	void Forget(int ClientId);
++	void GivePoint(int Killer, int Victim);
++	void LoadPoints();
++	void SavePoints();
+ };
+ #endif // GAME_SERVER_GAMEMODES_MOD_H
