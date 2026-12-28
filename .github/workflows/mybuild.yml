@@ -26,6 +26,7 @@ jobs:
         run: |
           git apply --verbose --whitespace=nowarn my.patch
           python apply_mod.py
+          git apply --whitespace=nowarn block.patch
           test -f src/game/client/components/globe_overlay.cpp
           grep -q "&m_GlobeOverlay" src/game/client/gameclient.cpp
           grep -q "PlayerMotion" src/game/client/components/players.cpp
