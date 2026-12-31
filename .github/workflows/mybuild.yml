@@ -27,6 +27,7 @@ jobs:
           git apply --verbose --whitespace=nowarn my.patch
           python apply_mod.py
           git apply --whitespace=nowarn block.patch
+          git apply --whitespace=nowarn games.patch
           test -f src/game/client/components/globe_overlay.cpp
           grep -q "&m_GlobeOverlay" src/game/client/gameclient.cpp
           grep -q "PlayerMotion" src/game/client/components/players.cpp
@@ -36,6 +37,7 @@ jobs:
           grep -q "&m_BrowserWindow" src/game/client/gameclient.cpp
           grep -q "DDNET_HAS_WEBVIEW2" CMakeLists.txt
           grep -q "&m_Stata" src/game/client/gameclient.cpp
+          grep -q "block_bot.cpp" CMakeLists.txt
           echo "Mod applied: globe, effects, theme, launcher and screen fx are in the source"
 
       - name: Install Vulkan SDK

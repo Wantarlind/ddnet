@@ -1,0 +1,1824 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 1d44554..eff0043 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -3190,6 +3190,8 @@ if(SERVER)
+     gamecontroller.h
+     gamemodes/ddnet.cpp
+     gamemodes/ddnet.h
++    gamemodes/block_bot.cpp
++    gamemodes/block_shop.cpp
+     gamemodes/mod.cpp
+     gamemodes/mod.h
+     gameworld.cpp
+diff --git a/src/engine/server.h b/src/engine/server.h
+index 07b0245..8f95f13 100644
+--- a/src/engine/server.h
++++ b/src/engine/server.h
+@@ -67,6 +67,11 @@ public:
+ 	virtual int ClientCountry(int ClientId) const = 0;
+ 	virtual bool ClientSlotEmpty(int ClientId) const = 0;
+ 	virtual bool ClientIngame(int ClientId) const = 0;
++
++	// server side bots: a client slot without a network connection
++	virtual bool AddBot(int ClientId, const char *pName) = 0;
++	virtual void RemoveBot(int ClientId) = 0;
++	virtual bool IsBot(int ClientId) const = 0;
+ 	virtual bool GetClientInfo(int ClientId, CClientInfo *pInfo) const = 0;
+ 	virtual void SetClientDDNetVersion(int ClientId, int DDNetVersion) = 0;
+ 	virtual const NETADDR *ClientAddr(int ClientId) const = 0;
+diff --git a/src/engine/server/server.cpp b/src/engine/server/server.cpp
+index 7422f69..2db488f 100644
+--- a/src/engine/server/server.cpp
++++ b/src/engine/server/server.cpp
+@@ -617,6 +617,7 @@ int CServer::Init()
+ 		Client.m_TrafficSince = 0;
+ 		Client.m_ShowIps = false;
+ 		Client.m_DebugDummy = false;
++		Client.m_Bot = false;
+ 		Client.m_AuthKey = -1;
+ 		Client.m_Latency = 0;
+ 		Client.m_Sixup = false;
+@@ -937,6 +938,9 @@ int CServer::SendMsg(CMsgPacker *pMsg, int Flags, int ClientId)
+ 	if(Flags & MSGFLAG_FLUSH)
+ 		Packet.m_Flags |= NETSENDFLAG_FLUSH;
+ 
++	if(ClientId >= 0 && m_aClients[ClientId].m_Bot)
++		return 0;
++
+ 	if(ClientId < 0)
+ 	{
+ 		CPacker Pack6, Pack7;
+@@ -957,7 +961,7 @@ int CServer::SendMsg(CMsgPacker *pMsg, int Flags, int ClientId)
+ 		{
+ 			for(int i = 0; i < MAX_CLIENTS; i++)
+ 			{
+-				if(m_aClients[i].m_State == CClient::STATE_INGAME)
++				if(m_aClients[i].m_State == CClient::STATE_INGAME && !m_aClients[i].m_Bot)
+ 				{
+ 					CPacker *pPack = m_aClients[i].m_Sixup ? &Pack7 : &Pack6;
+ 					Packet.m_pData = pPack->Data();
+@@ -1223,6 +1227,7 @@ int CServer::ClientRejoinCallback(int ClientId, void *pUser, bool Sixup, bool Va
+ int CServer::NewClientNoAuthCallback(int ClientId, void *pUser)
+ {
+ 	CServer *pThis = (CServer *)pUser;
++	pThis->RemoveBot(ClientId);
+ 
+ 	pThis->m_aClients[ClientId].m_State = CClient::STATE_CONNECTING;
+ 	pThis->m_aClients[ClientId].m_DnsblState = EDnsblState::NONE;
+@@ -1257,6 +1262,7 @@ int CServer::NewClientNoAuthCallback(int ClientId, void *pUser)
+ int CServer::NewClientCallback(int ClientId, void *pUser, bool Sixup)
+ {
+ 	CServer *pThis = (CServer *)pUser;
++	pThis->RemoveBot(ClientId);
+ 	pThis->m_aClients[ClientId].m_State = CClient::STATE_PREAUTH;
+ 	pThis->m_aClients[ClientId].m_DnsblState = EDnsblState::NONE;
+ 	pThis->m_aClients[ClientId].m_pDnsblLookup = nullptr;
+@@ -1363,6 +1369,7 @@ int CServer::DelClientCallback(int ClientId, const char *pReason, void *pUser)
+ 	pThis->m_aClients[ClientId].m_TrafficSince = 0;
+ 	pThis->m_aClients[ClientId].m_ShowIps = false;
+ 	pThis->m_aClients[ClientId].m_DebugDummy = false;
++	pThis->m_aClients[ClientId].m_Bot = false;
+ 	pThis->m_aClients[ClientId].m_ForceHighBandwidthOnSpectate = false;
+ 	pThis->m_aPrevStates[ClientId] = CClient::STATE_EMPTY;
+ 	pThis->m_aClients[ClientId].m_Snapshots.PurgeAll();
+@@ -3337,6 +3344,52 @@ void CServer::UpdateDebugDummies(bool ForceDisconnect)
+ 	m_PreviousDebugDummies = ForceDisconnect ? 0 : g_Config.m_DbgDummies;
+ }
+ 
++bool CServer::AddBot(int ClientId, const char *pName)
++{
++	if(ClientId < 0 || ClientId >= MaxClients() || m_aClients[ClientId].m_State != CClient::STATE_EMPTY)
++		return false;
++
++	NewClientCallback(ClientId, this, false);
++	CClient &Client = m_aClients[ClientId];
++	Client.m_DebugDummy = true;
++	Client.m_Bot = true;
++	Client.m_DebugDummyAddr = NETADDR{};
++	Client.m_DebugDummyAddr.type = NETTYPE_IPV6;
++	Client.m_DebugDummyAddr.ip[0] = 0xfd;
++	Client.m_DebugDummyAddr.ip[6] = 0xb0;
++	Client.m_DebugDummyAddr.ip[7] = 0x07;
++	uint_to_bytes_be(&Client.m_DebugDummyAddr.ip[12], ClientId);
++	Client.m_DebugDummyAddr.port = 8000 + ClientId;
++	net_addr_str(&Client.m_DebugDummyAddr, Client.m_aDebugDummyAddrString.data(), Client.m_aDebugDummyAddrString.size(), true);
++	net_addr_str(&Client.m_DebugDummyAddr, Client.m_aDebugDummyAddrStringNoPort.data(), Client.m_aDebugDummyAddrStringNoPort.size(), false);
++
++	GameServer()->OnClientConnected(ClientId, nullptr);
++	Client.m_State = CClient::STATE_INGAME;
++	Client.m_DDNetVersion = DDNET_VERSION_NUMBER;
++	Client.m_GotDDNetVersionPacket = true;
++	Client.m_DDNetVersionSettled = true;
++	SetClientName(ClientId, pName);
++	GameServer()->OnClientEnter(ClientId);
++	return true;
++}
++
++void CServer::RemoveBot(int ClientId)
++{
++	if(IsBot(ClientId))
++		DelClientCallback(ClientId, "bot removed", this);
++}
++
++bool CServer::IsBot(int ClientId) const
++{
++	return ClientId >= 0 && ClientId < MAX_CLIENTS && m_aClients[ClientId].m_State != CClient::STATE_EMPTY && m_aClients[ClientId].m_Bot;
++}
++
++void CServer::RemoveAllBots()
++{
++	for(int ClientId = 0; ClientId < MAX_CLIENTS; ClientId++)
++		RemoveBot(ClientId);
++}
++
+ void CServer::WritePortFile()
+ {
+ 	const char *pPortFile = Config()->m_SvPortFile;
+@@ -3527,6 +3580,7 @@ int CServer::Run()
+ 					}
+ 
+ 					UpdateDebugDummies(true);
++					RemoveAllBots();
+ 					GameServer()->OnShutdown(m_pPersistentData);
+ 
+ 					for(int ClientId = 0; ClientId < MAX_CLIENTS; ClientId++)
+diff --git a/src/engine/server/server.h b/src/engine/server/server.h
+index 43f2054..10a5ff9 100644
+--- a/src/engine/server/server.h
++++ b/src/engine/server/server.h
+@@ -178,6 +178,7 @@ public:
+ 		int m_Flags;
+ 		bool m_ShowIps;
+ 		bool m_DebugDummy;
++		bool m_Bot;
+ 		bool m_ForceHighBandwidthOnSpectate;
+ 		NETADDR m_DebugDummyAddr;
+ 		std::array<char, NETADDR_MAXSTRSIZE> m_aDebugDummyAddrString;
+@@ -355,6 +356,10 @@ public:
+ 	static int ClientRejoinCallback(int ClientId, void *pUser, bool Sixup, bool VanillaAuth);
+ 
+ 	void UpdateDebugDummies(bool ForceDisconnect);
++	bool AddBot(int ClientId, const char *pName) override;
++	void RemoveBot(int ClientId) override;
++	bool IsBot(int ClientId) const override;
++	void RemoveAllBots();
+ 
+ 	void SendRconType(int ClientId, bool UsernameReq);
+ 	void SendCapabilities(int ClientId);
+diff --git a/src/engine/shared/config_variables.h b/src/engine/shared/config_variables.h
+index 6c76417..364d198 100644
+--- a/src/engine/shared/config_variables.h
++++ b/src/engine/shared/config_variables.h
+@@ -293,6 +293,13 @@ MACRO_CONFIG_INT(ClSkipStartMenu, cl_skip_start_menu, 0, 0, 1, CFGFLAG_CLIENT |
+ MACRO_CONFIG_INT(SvWarmup, sv_warmup, 0, 0, 0, CFGFLAG_SERVER, "Number of seconds to do warmup before round starts")
+ MACRO_CONFIG_STR(SvMotd, sv_motd, 900, "", CFGFLAG_SERVER, "Message of the day to display for the clients")
+ MACRO_CONFIG_INT(SvBlockHookTime, sv_block_hook_time, 3, 1, 10, CFGFLAG_SERVER, "Block mode: seconds after a hook during which a freeze counts for the hooker")
++MACRO_CONFIG_INT(SvBlockBots, sv_block_bots, 1, 0, 1, CFGFLAG_SERVER, "Block mode: spawn the seller and the arena bot")
++MACRO_CONFIG_INT(SvBlockBotSkill, sv_block_bot_skill, 2, 1, 3, CFGFLAG_SERVER, "Block mode: arena bot strength, 1 easy to 3 hard")
++MACRO_CONFIG_INT(SvBlockJetPower, sv_block_jet_power, 12, 1, 40, CFGFLAG_SERVER, "Block mode: super jetpack strength multiplier")
++MACRO_CONFIG_INT(SvBlockSellerX, sv_block_seller_x, -1, -1, 10000, CFGFLAG_SERVER, "Block mode: seller tile x, -1 = automatic on granaj")
++MACRO_CONFIG_INT(SvBlockSellerY, sv_block_seller_y, -1, -1, 10000, CFGFLAG_SERVER, "Block mode: seller tile y")
++MACRO_CONFIG_INT(SvBlockBotX, sv_block_bot_x, -1, -1, 10000, CFGFLAG_SERVER, "Block mode: arena bot tile x, -1 = automatic on granaj")
++MACRO_CONFIG_INT(SvBlockBotY, sv_block_bot_y, -1, -1, 10000, CFGFLAG_SERVER, "Block mode: arena bot tile y")
+ MACRO_CONFIG_STR(SvGametype, sv_gametype, 32, "ddnet", CFGFLAG_SERVER, "Game type (ddnet, mod)")
+ MACRO_CONFIG_INT(SvTournamentMode, sv_tournament_mode, 0, 0, 1, CFGFLAG_SERVER, "Tournament mode. When enabled, players joins the server as spectator")
+ MACRO_CONFIG_INT(SvSpamprotection, sv_spamprotection, 1, 0, 1, CFGFLAG_SERVER, "Spam protection for: team change, chat, skin change, emotes and votes")
+diff --git a/src/game/server/entities/character.cpp b/src/game/server/entities/character.cpp
+index f37c83e..987cd1d 100644
+--- a/src/game/server/entities/character.cpp
++++ b/src/game/server/entities/character.cpp
+@@ -289,7 +289,7 @@ void CCharacter::HandleJetpack()
+ 	{
+ 		if(m_Core.m_Jetpack)
+ 		{
+-			float Strength = GetTuning(m_TuneZone)->m_JetpackStrength;
++			float Strength = GameServer()->m_pController->ModifyJetpackStrength(this, GetTuning(m_TuneZone)->m_JetpackStrength);
+ 			TakeDamage(Direction * -1.0f * (Strength / 100.0f / 6.11f), 0, m_pPlayer->GetCid(), m_Core.m_ActiveWeapon);
+ 		}
+ 	}
+@@ -505,6 +505,13 @@ void CCharacter::FireWeapon()
+ 
+ 	vec2 ProjStartPos = m_Pos + Direction * GetProximityRadius() * 0.75f;
+ 
++	if(GameServer()->m_pController->OnFireWeapon(this, Direction))
++	{
++		m_AttackTick = Server()->Tick();
++		m_ReloadTimer = Server()->TickSpeed() / 4;
++		return;
++	}
++
+ 	switch(m_Core.m_ActiveWeapon)
+ 	{
+ 	case WEAPON_HAMMER:
+@@ -825,6 +832,7 @@ void CCharacter::PreTick()
+ 	Antibot()->OnCharacterTick(m_pPlayer->GetCid());
+ 
+ 	m_Core.m_Input = m_Input;
++	GameServer()->m_pController->FilterCoreInput(this, m_Core.m_Input);
+ 	m_Core.Tick(true, !g_Config.m_SvNoWeakHook);
+ }
+ 
+diff --git a/src/game/server/entities/character.h b/src/game/server/entities/character.h
+index 3887dcc..33d9752 100644
+--- a/src/game/server/entities/character.h
++++ b/src/game/server/entities/character.h
+@@ -73,6 +73,8 @@ public:
+ 	void HandleJetpack();
+ 
+ 	void OnPredictedInput(const CNetObj_PlayerInput *pNewInput);
++	// where the newest input aims, newer than the core's during a shot
++	vec2 LatestTarget() const { return vec2(m_LatestInput.m_TargetX, m_LatestInput.m_TargetY); }
+ 	void OnDirectInput(const CNetObj_PlayerInput *pNewInput);
+ 	void ReleaseHook();
+ 	void ResetHook();
+diff --git a/src/game/server/gamecontext.cpp b/src/game/server/gamecontext.cpp
+index 20a9d5c..95780c0 100644
+--- a/src/game/server/gamecontext.cpp
++++ b/src/game/server/gamecontext.cpp
+@@ -1180,6 +1180,8 @@ void CGameContext::SendTuningParams(int ClientId, int Zone)
+ 		Params.m_HammerStrength = 0;
+ 	}
+ 
++	m_pController->ModifyTuning(ClientId, Params);
++
+ 	CMsgPacker Msg(NETMSGTYPE_SV_TUNEPARAMS);
+ 	const int *pParams = Params.NetworkArray();
+ 	for(int i = 0; i < CTuningParams::Num(); i++)
+@@ -1323,7 +1325,7 @@ void CGameContext::OnTick()
+ 				int64_t Now = Server()->Tick();
+ 				for(int i = 0; i < MAX_CLIENTS; i++)
+ 				{
+-					if(!m_apPlayers[i] || aVoteChecked[i])
++					if(!m_apPlayers[i] || aVoteChecked[i] || Server()->IsBot(i))
+ 						continue;
+ 
+ 					if((IsKickVote() || IsSpecVote()) && (m_apPlayers[i]->GetTeam() == TEAM_SPECTATORS ||
+diff --git a/src/game/server/gamecontext.h b/src/game/server/gamecontext.h
+index 4eab150..6e81152 100644
+--- a/src/game/server/gamecontext.h
++++ b/src/game/server/gamecontext.h
+@@ -113,6 +113,7 @@ private:
+ 
+ class CGameContext : public IGameServer
+ {
++	friend class CGameControllerMod;
+ 	IServer *m_pServer;
+ 	IConfigManager *m_pConfigManager;
+ 	CConfig *m_pConfig;
+diff --git a/src/game/server/gamecontroller.h b/src/game/server/gamecontroller.h
+index c6239d4..90d9e79 100644
+--- a/src/game/server/gamecontroller.h
++++ b/src/game/server/gamecontroller.h
+@@ -202,6 +202,13 @@ public:
+ 	// false if the scoreboard shows points instead of race times
+ 	virtual bool ScoreIsTime() const { return true; }
+ 
++	// hooks for game modes
++	// true: the shot was consumed by the game mode
++	virtual bool OnFireWeapon(class CCharacter *pChr, vec2 Direction) { return false; }
++	virtual void FilterCoreInput(class CCharacter *pChr, CNetObj_PlayerInput &Input) {}
++	virtual void ModifyTuning(int ClientId, class CTuningParams &Params) {}
++	virtual float ModifyJetpackStrength(class CCharacter *pChr, float Strength) { return Strength; }
++
+ 	// spawn
+ 	virtual bool CanSpawn(int Team, vec2 *pOutPos, int ClientId);
+ 
+diff --git a/src/game/server/gamemodes/block_bot.cpp b/src/game/server/gamemodes/block_bot.cpp
+new file mode 100644
+index 0000000..4523186
+--- /dev/null
++++ b/src/game/server/gamemodes/block_bot.cpp
+@@ -0,0 +1,537 @@
++// Block mode: the two server bots. The arena one looks ahead with the real game physics:
++// every few ticks it plays many possible moves on a copy of the world and takes the best.
++#include "mod.h"
++
++#include <base/math.h>
++#include <base/str.h>
++#include <base/time.h>
++
++#include <engine/shared/config.h>
++
++#include <generated/protocol.h>
++
++#include <game/collision.h>
++#include <game/mapitems.h>
++#include <game/server/entities/character.h>
++#include <game/server/gamecontext.h>
++#include <game/server/player.h>
++
++#include <algorithm>
++#include <memory>
++
++namespace
++{
++	constexpr float TILE = 32.0f;
++	constexpr int FIRST_TICKS = 8; // the move being chosen
++	constexpr int THEN_TICKS = 60; // how the bot saves itself afterwards
++	constexpr int MAX_DANGER = 12;
++
++	// a copy of the tees that take part, to be moved without touching the game
++	struct CSimWorld
++	{
++		CWorldCore m_World;
++		std::vector<CCharacterCore> m_vCores;
++		std::vector<int> m_vIds;
++
++		void Load(const CSimWorld &Other)
++		{
++			m_vIds = Other.m_vIds;
++			m_vCores = Other.m_vCores;
++			Link(Other.m_World);
++		}
++
++		void Link(const CWorldCore &Source)
++		{
++			m_World.m_pPrng = nullptr;
++			m_World.m_vSwitchers = Source.m_vSwitchers;
++			for(auto &pCore : m_World.m_apCharacters)
++				pCore = nullptr;
++			for(size_t i = 0; i < m_vCores.size(); i++)
++				m_World.m_apCharacters[m_vIds[i]] = &m_vCores[i];
++		}
++	};
++}
++
++// ---------------------------------------------------------------- slots
++
++void CGameControllerMod::ManageBots()
++{
++	if(Server()->Tick() < m_BotsRetryTick)
++		return;
++	m_BotsRetryTick = Server()->Tick() + Server()->TickSpeed();
++
++	// an empty server needs no bots
++	bool Humans = false;
++	for(int Id = 0; Id < MAX_CLIENTS; Id++)
++		Humans |= IsHumanTee(Id) && Server()->ClientIngame(Id);
++	const bool Wanted = Humans && g_Config.m_SvBlockBots;
++
++	const auto Manage = [&](int &BotId, vec2 Pos, const char *pName, const char *pClan, const char *pSkin, int Body, int Feet) {
++		if(!Wanted || Pos == vec2(0, 0))
++		{
++			if(BotId >= 0)
++				Server()->RemoveBot(BotId);
++			return;
++		}
++		if(BotId >= 0 && Server()->IsBot(BotId))
++			return;
++		// from the last slot down, humans fill from the first one up
++		for(int Id = Server()->MaxClients() - 1; Id >= 0; Id--)
++		{
++			if(!Server()->ClientSlotEmpty(Id))
++				continue;
++			BotId = Id; // known before the spawn
++			if(!Server()->AddBot(Id, pName))
++			{
++				BotId = -1;
++				return;
++			}
++			Server()->SetClientClan(Id, pClan);
++			CPlayer *pPlayer = GameServer()->m_apPlayers[Id];
++			pPlayer->m_TeeInfos = CTeeInfo(pSkin, 1, Body, Feet);
++			pPlayer->m_TeeInfos.ToSixup();
++			return;
++		}
++	};
++	Manage(m_SellerId, m_SellerPos, "Торгаш", "SHOP", "santa_default", 1900288, 2555904);
++	Manage(m_BotId, m_BotPos, "Блокер", "BOT", "greensward", 16711680, 0);
++}
++
++void CGameControllerMod::SendBotInput(int ClientId, const CNetObj_PlayerInput &Input)
++{
++	CPlayer *pPlayer = GameServer()->m_apPlayers[ClientId];
++	CNetObj_PlayerInput Copy = Input;
++	pPlayer->OnPredictedEarlyInput(&Copy);
++	pPlayer->OnDirectInput(&Copy);
++	pPlayer->OnPredictedInput(&Copy);
++}
++
++void CGameControllerMod::TickBots()
++{
++	CCharacter *pBot = m_BotId >= 0 ? GameServer()->GetPlayerChar(m_BotId) : nullptr;
++	if(pBot)
++		TickBotAi(pBot);
++}
++
++// ---------------------------------------------------------------- the map as the bot sees it
++
++bool CGameControllerMod::FreezeAt(vec2 Pos) const
++{
++	CCollision *pCollision = GameServer()->Collision();
++	const int Index = pCollision->GetPureMapIndex(Pos);
++	const int Game = pCollision->GetTileIndex(Index);
++	const int Front = pCollision->GetFrontTileIndex(Index);
++	return Game == TILE_FREEZE || Game == TILE_DFREEZE || Front == TILE_FREEZE || Front == TILE_DFREEZE || Game == TILE_DEATH || Front == TILE_DEATH;
++}
++
++// for every tile of the arena: how far the nearest freeze is
++void CGameControllerMod::BuildDangerMap()
++{
++	const int MinX = (int)(m_Arena.m_Min.x / TILE), MinY = (int)(m_Arena.m_Min.y / TILE);
++	const int Width = (int)(m_Arena.m_Max.x / TILE) - MinX, Height = (int)(m_Arena.m_Max.y / TILE) - MinY;
++	m_DangerWidth = Width;
++	m_vDanger.assign((size_t)Width * Height, MAX_DANGER);
++	m_vHookSpots.clear();
++
++	std::vector<int> vQueue;
++	for(int y = 0; y < Height; y++)
++	{
++		for(int x = 0; x < Width; x++)
++		{
++			const vec2 Center = vec2((MinX + x) * TILE + 16, (MinY + y) * TILE + 16);
++			if(FreezeAt(Center))
++			{
++				m_vDanger[y * Width + x] = 0;
++				vQueue.push_back(y * Width + x);
++			}
++		}
++	}
++	for(size_t Head = 0; Head < vQueue.size(); Head++)
++	{
++		const int Index = vQueue[Head];
++		const int x = Index % Width, y = Index / Width;
++		const int Next = m_vDanger[Index] + 1;
++		const int aaStep[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
++		for(const auto &Step : aaStep)
++		{
++			const int nx = x + Step[0], ny = y + Step[1];
++			if(nx < 0 || ny < 0 || nx >= Width || ny >= Height || m_vDanger[ny * Width + nx] <= Next)
++				continue;
++			m_vDanger[ny * Width + nx] = Next;
++			vQueue.push_back(ny * Width + nx);
++		}
++	}
++}
++
++int CGameControllerMod::DangerAt(vec2 Pos) const
++{
++	const int x = (int)((Pos.x - m_Arena.m_Min.x) / TILE);
++	const int y = (int)((Pos.y - m_Arena.m_Min.y) / TILE);
++	if(x < 0 || y < 0 || x >= m_DangerWidth || (size_t)(y * m_DangerWidth + x) >= m_vDanger.size())
++		return 0;
++	return m_vDanger[y * m_DangerWidth + x];
++}
++
++// ---------------------------------------------------------------- thinking
++
++CGameControllerMod::CBotAction CGameControllerMod::PlanBot(CCharacter *pBot, CCharacter *pTarget)
++{
++	const int Skill = g_Config.m_SvBlockBotSkill;
++	CCollision *pCollision = GameServer()->Collision();
++
++	auto pStart = std::make_unique<CSimWorld>();
++	const auto AddTee = [&](CCharacter *pChr) {
++		pStart->m_vIds.push_back(pChr->GetPlayer()->GetCid());
++		pStart->m_vCores.push_back(pChr->GetCore());
++	};
++	AddTee(pBot);
++	if(pTarget)
++		AddTee(pTarget);
++	pStart->Link(GameServer()->m_World.m_Core);
++
++	const vec2 Me = pBot->GetCore().m_Pos;
++	const vec2 Enemy = pTarget ? pTarget->GetCore().m_Pos : Me;
++	const CNetObj_PlayerInput EnemyInput = pTarget ? pTarget->GetCore().m_Input : CNetObj_PlayerInput{};
++	vec2 SafeSpot = m_BotPos;
++	for(const vec2 &Perch : m_Arena.m_vPerches)
++		if(distance(Perch, Me) < distance(SafeSpot, Me))
++			SafeSpot = Perch;
++
++	// where a hook can hold on to
++	std::vector<vec2> vAims;
++	for(int i = 0; i < 16 && (int)vAims.size() < 7; i++)
++	{
++		const float Angle = -pi / 2 + (i % 2 ? 1 : -1) * ((i + 1) / 2) * pi / 8;
++		const vec2 Dir = vec2(std::cos(Angle), std::sin(Angle));
++		vec2 Hit;
++		const int Tile = pCollision->IntersectLine(Me, Me + Dir * 375.0f, &Hit, nullptr);
++		if(Tile && Tile != TILE_NOHOOK && distance(Me, Hit) > 70.0f)
++			vAims.push_back(Hit - Me);
++	}
++
++	std::vector<CBotAction> vActions;
++	for(int Direction = -1; Direction <= 1; Direction++)
++	{
++		for(int Jump = 0; Jump <= 1; Jump++)
++		{
++			CBotAction Action;
++			Action.m_Direction = Direction;
++			Action.m_Jump = Jump;
++			Action.m_Aim = pTarget ? Enemy - Me : vec2(0, -1);
++			vActions.push_back(Action);
++			if(pBot->GetCore().m_HookState > HOOK_IDLE)
++			{
++				Action.m_Hook = 1;
++				vActions.push_back(Action);
++			}
++			Action.m_Hook = 2;
++			if(pTarget && distance(Me, Enemy) < 400.0f)
++			{
++				Action.m_Aim = Enemy + pTarget->GetCore().m_Vel * (distance(Me, Enemy) / 80.0f) - Me;
++				vActions.push_back(Action);
++			}
++			for(const vec2 &Aim : vAims)
++			{
++				Action.m_Aim = Aim;
++				vActions.push_back(Action);
++			}
++		}
++	}
++	const bool CanHammer = pTarget && distance(Me, Enemy) < 56.0f && !pTarget->m_FreezeTime;
++	if(CanHammer)
++	{
++		const size_t Count = vActions.size();
++		for(size_t i = 0; i < Count; i++)
++		{
++			CBotAction Action = vActions[i];
++			if(Action.m_Hook == 2)
++				continue;
++			Action.m_Hammer = 1;
++			Action.m_Aim = Enemy - Me;
++			vActions.push_back(Action);
++		}
++	}
++
++	struct CRun
++	{
++		bool m_MeFrozen = false;
++		bool m_EnemyFrozen = false;
++		int m_MeTick = 0;
++		int m_EnemyTick = 0;
++	};
++
++	// one tick of the copy; the bot plays Action, k counts from the start of it
++	const auto Step = [&](CSimWorld &Sim, const CBotAction &Action, int k, int Tick, CRun &Run) {
++		for(size_t i = 0; i < Sim.m_vCores.size(); i++)
++		{
++			CCharacterCore &Core = Sim.m_vCores[i];
++			CNetObj_PlayerInput Input = i == 0 ? CNetObj_PlayerInput{} : EnemyInput;
++			if(i == 0)
++			{
++				Input.m_Direction = Action.m_Direction;
++				Input.m_Jump = Action.m_Jump && k > 0;
++				Input.m_Hook = Action.m_Hook == 1 || (Action.m_Hook == 2 && k > 0);
++				Input.m_TargetX = (int)Action.m_Aim.x;
++				Input.m_TargetY = (int)Action.m_Aim.y;
++			}
++			if(i == 0 ? Run.m_MeFrozen : Run.m_EnemyFrozen)
++			{
++				Input.m_Direction = 0;
++				Input.m_Jump = 0;
++				Input.m_Hook = 0;
++			}
++			if(!Input.m_TargetX && !Input.m_TargetY)
++				Input.m_TargetY = -1;
++			Core.m_Input = Input;
++			Core.Tick(true);
++		}
++		for(size_t i = 0; i < Sim.m_vCores.size(); i++)
++		{
++			CCharacterCore &Core = Sim.m_vCores[i];
++			Core.Move();
++			Core.Quantize();
++			const int MapIndex = pCollision->GetPureMapIndex(Core.m_Pos);
++			if(pCollision->IsSpeedup(MapIndex))
++			{
++				vec2 BoostDir;
++				int Force = 0, MaxSpeed = 0, Type = 0;
++				pCollision->GetSpeedup(MapIndex, &BoostDir, &Force, &MaxSpeed, &Type);
++				Core.m_Vel += BoostDir * (float)Force;
++				if(length(Core.m_Vel) > 60.0f)
++					Core.m_Vel = normalize(Core.m_Vel) * 60.0f;
++			}
++			if(!FreezeAt(Core.m_Pos))
++				continue;
++			if(i == 0 && !Run.m_MeFrozen)
++			{
++				Run.m_MeFrozen = true;
++				Run.m_MeTick = Tick;
++			}
++			else if(i == 1 && !Run.m_EnemyFrozen)
++			{
++				Run.m_EnemyFrozen = true;
++				Run.m_EnemyTick = Tick;
++			}
++		}
++	};
++
++	const auto Evaluate = [&](const CSimWorld &Sim, const CRun &Run) {
++		const CCharacterCore &Bot = Sim.m_vCores[0];
++		float Score = 0.0f;
++		if(Run.m_MeFrozen)
++			Score += -20000.0f + Run.m_MeTick * 100.0f;
++		else
++		{
++			// far from freeze, also where the current speed leads
++			Score += std::min(DangerAt(Bot.m_Pos), 8) * 45.0f + std::min(DangerAt(Bot.m_Pos + Bot.m_Vel * 10.0f), 8) * 30.0f;
++			if(Bot.m_Jumped & 2)
++				Score -= 180.0f;
++			// the low part of the arena is a trap even before the freeze is near
++			Score -= std::max(Bot.m_Pos.y + Bot.m_Vel.y * 10.0f - (SafeSpot.y + 6 * TILE), 0.0f) * 2.0f;
++		}
++		if(Sim.m_vCores.size() < 2)
++			return Score - distance(Bot.m_Pos, SafeSpot) * 0.3f;
++
++		const CCharacterCore &Other = Sim.m_vCores[1];
++		if(Run.m_EnemyFrozen)
++			return Score + 12000.0f - Run.m_EnemyTick * 60.0f;
++		Score -= std::min(DangerAt(Other.m_Pos), 10) * 70.0f + std::min(DangerAt(Other.m_Pos + Other.m_Vel * 10.0f), 10) * 50.0f;
++		Score -= absolute(distance(Bot.m_Pos, Other.m_Pos) - 160.0f) * 0.5f;
++		if(Bot.HookedPlayer() >= 0)
++			Score += 250.0f;
++		// being above the enemy is the stronger position
++		Score += std::clamp(Other.m_Pos.y - Bot.m_Pos.y, -150.0f, 150.0f) * 0.6f;
++		return Score;
++	};
++
++	CBotAction Best;
++	float BestScore = -1e9f;
++	auto pFirst = std::make_unique<CSimWorld>();
++	auto pThen = std::make_unique<CSimWorld>();
++	// the previous idea first, then a mix: if time runs out, the rest is skipped
++	for(size_t i = vActions.size(); i > 1; i--)
++		std::swap(vActions[i - 1], vActions[rand() % i]);
++	CBotAction Previous = m_Action;
++	if(Previous.m_Hook == 2)
++		Previous.m_Hook = 1;
++	Previous.m_Hammer = 0;
++	vActions.insert(vActions.begin(), Previous);
++	const int64_t Deadline = time_get_impl() + time_freq() * (3 + 2 * Skill) / 1000;
++
++	for(const CBotAction &Action : vActions)
++	{
++		if(time_get_impl() > Deadline && BestScore > -1e8f)
++			break;
++		pFirst->Load(*pStart);
++		CRun FirstRun;
++		if(Action.m_Hammer && pFirst->m_vCores.size() > 1)
++		{
++			// the same push a hammer hit gives
++			const vec2 Dir = normalize(Enemy - Me);
++			pFirst->m_vCores[1].m_Vel += vec2(0.0f, -1.0f) + normalize(Dir + vec2(0.0f, -1.1f)) * 10.0f;
++		}
++		for(int k = 0; k < FIRST_TICKS; k++)
++			Step(*pFirst, Action, k, k, FirstRun);
++
++		// several ways to go on, the move is as good as the best of them
++		float ActionScore = -1e9f;
++		for(int Follow = 0; Follow < 6; Follow++)
++		{
++			const vec2 Pos = pFirst->m_vCores[0].m_Pos;
++			CBotAction Then;
++			Then.m_Direction = SafeSpot.x > Pos.x + 48 ? 1 : (SafeSpot.x < Pos.x - 48 ? -1 : 0);
++			Then.m_Aim = vec2(0, -1);
++			if(Follow == 1)
++				Then.m_Jump = 1;
++			else if(Follow == 2)
++			{
++				Then = Action;
++				Then.m_Hook = Action.m_Hook ? 1 : 0;
++				Then.m_Jump = 0;
++			}
++			else if(Follow == 3)
++			{
++				// catch something overhead: the way back up when the jumps are gone
++				float Highest = Pos.y - 40.0f;
++				const float Lean = std::clamp((SafeSpot.x - Pos.x) / 600.0f, -0.6f, 0.6f);
++				for(int i = -2; i <= 2; i++)
++				{
++					vec2 Hit;
++					const int Tile = pCollision->IntersectLine(Pos, Pos + normalize(vec2(Lean + i * 0.45f, -1.0f)) * 375.0f, &Hit, nullptr);
++					if(Tile && Tile != TILE_NOHOOK && Hit.y < Highest)
++					{
++						Highest = Hit.y;
++						Then.m_Aim = Hit - Pos;
++						Then.m_Hook = 2;
++					}
++				}
++				if(!Then.m_Hook)
++					continue;
++				Then.m_Jump = 1;
++			}
++			else if(Follow >= 4)
++			{
++				// drag the hooked prey one way or the other
++				if(pFirst->m_vCores.size() < 2 || pFirst->m_vCores[0].HookedPlayer() != pFirst->m_vIds[1])
++					continue;
++				Then = Action;
++				Then.m_Hook = 1;
++				Then.m_Jump = Follow == 4 ? 1 : 0;
++				Then.m_Direction = pFirst->m_vCores[1].m_Pos.x > Pos.x ? -1 : 1;
++			}
++			pThen->Load(*pFirst);
++			CRun Run = FirstRun;
++			for(int k = 0; k < THEN_TICKS; k++)
++				Step(*pThen, Then, k, FIRST_TICKS + k, Run);
++			ActionScore = std::max(ActionScore, Evaluate(*pThen, Run));
++		}
++
++		// weaker bots make mistakes
++		if(Skill < 3)
++			ActionScore += (rand() % 1000) * (Skill == 1 ? 0.45f : 0.12f);
++		if(ActionScore > BestScore)
++		{
++			BestScore = ActionScore;
++			Best = Action;
++		}
++	}
++	return Best;
++}
++
++void CGameControllerMod::TickBotAi(CCharacter *pBot)
++{
++	if(m_Arena.m_Valid && m_vDanger.empty())
++		BuildDangerMap();
++
++	// Blocked: the bot starts again at once, which gives the kill to whoever hooked it.
++	// It may not wait: the arena throws frozen tees back up into unfreeze.
++	if(pBot->m_FreezeTime > 0 || pBot->Core()->m_DeepFrozen)
++	{
++		GameServer()->CreateDeath(pBot->m_Pos, m_BotId);
++		pBot->Die(m_BotId, WEAPON_SELF);
++		return;
++	}
++	if(m_Arena.m_Valid && !InArena(pBot->m_Pos))
++	{
++		GameServer()->Teleport(pBot, m_BotPos);
++		pBot->ResetVelocity();
++	}
++
++	// the nearest free human in the arena
++	CCharacter *pTarget = nullptr;
++	bool Visitors = false;
++	for(int Id = 0; Id < MAX_CLIENTS && m_Arena.m_Valid; Id++)
++	{
++		CCharacter *pChr = GameServer()->GetPlayerChar(Id);
++		if(!pChr || !IsHumanTee(Id) || pChr->Team() != 0 || !InArena(pChr->m_Pos))
++			continue;
++		Visitors = true;
++		if(pChr->m_FreezeTime || pChr->Core()->m_DeepFrozen)
++			continue;
++		if(!pTarget || distance(pChr->m_Pos, pBot->m_Pos) < distance(pTarget->m_Pos, pBot->m_Pos))
++			pTarget = pChr;
++	}
++
++	CNetObj_PlayerInput Input = {};
++	Input.m_PlayerFlags = PLAYERFLAG_PLAYING;
++	Input.m_TargetY = -1;
++
++	// too far to reach over the pit: appear on the platform closest to the prey, but not on top of it
++	m_BotFarTicks = pTarget && distance(pTarget->m_Pos, pBot->m_Pos) > 450.0f ? m_BotFarTicks + 1 : 0;
++	if(m_BotFarTicks > Server()->TickSpeed() * 3 / 2)
++	{
++		m_BotFarTicks = 0;
++		const vec2 *pPerch = nullptr;
++		for(const vec2 &Perch : m_Arena.m_vPerches)
++			if(distance(Perch, pTarget->m_Pos) > 160.0f && (!pPerch || distance(Perch, pTarget->m_Pos) < distance(*pPerch, pTarget->m_Pos)))
++				pPerch = &Perch;
++		if(pPerch && distance(*pPerch, pTarget->m_Pos) + 64.0f < distance(pBot->m_Pos, pTarget->m_Pos))
++		{
++			GameServer()->CreateDeath(pBot->m_Pos, m_BotId);
++			pBot->ResetHook();
++			GameServer()->Teleport(pBot, *pPerch);
++			pBot->ResetVelocity();
++			pBot->ResetJumps();
++			GameServer()->CreatePlayerSpawn(*pPerch);
++			m_Action = CBotAction();
++			m_ActionTick = 100;
++		}
++	}
++
++	if(Visitors)
++	{
++		const int aEvery[] = {8, 4, 2};
++		if(++m_ActionTick >= aEvery[g_Config.m_SvBlockBotSkill - 1])
++		{
++			m_Action = PlanBot(pBot, pTarget);
++			m_ActionTick = 0;
++		}
++		const int k = m_ActionTick;
++		Input.m_Direction = m_Action.m_Direction;
++		Input.m_Jump = m_Action.m_Jump && k > 0;
++		Input.m_Hook = m_Action.m_Hook == 1 || (m_Action.m_Hook == 2 && k > 0);
++		Input.m_TargetX = (int)m_Action.m_Aim.x;
++		Input.m_TargetY = (int)m_Action.m_Aim.y;
++		if(!Input.m_TargetX && !Input.m_TargetY)
++			Input.m_TargetY = -1;
++		Input.m_WantedWeapon = WEAPON_HAMMER + 1;
++		// odd = pressed
++		if(m_Action.m_Hammer && k == 0)
++			m_BotFire += (m_BotFire & 1) ? 2 : 1;
++		else if(m_BotFire & 1)
++			m_BotFire++;
++	}
++	else
++	{
++		m_Action = CBotAction();
++		m_ActionTick = 100;
++		// an empty arena: wait at home
++		if(distance(pBot->m_Pos, m_BotPos) > 96.0f)
++		{
++			GameServer()->Teleport(pBot, m_BotPos);
++			pBot->ResetVelocity();
++		}
++	}
++	Input.m_Fire = m_BotFire;
++	SendBotInput(m_BotId, Input);
++}
+diff --git a/src/game/server/gamemodes/block_shop.cpp b/src/game/server/gamemodes/block_shop.cpp
+new file mode 100644
+index 0000000..bf2e510
+--- /dev/null
++++ b/src/game/server/gamemodes/block_shop.cpp
+@@ -0,0 +1,732 @@
++// Block mode: the shop, the things it sells and the two maps places they need.
++#include "mod.h"
++
++#include <base/io.h>
++#include <base/math.h>
++#include <base/str.h>
++
++#include <engine/shared/config.h>
++#include <engine/shared/linereader.h>
++#include <engine/storage.h>
++
++#include <generated/protocol.h>
++
++#include <game/collision.h>
++#include <game/server/entities/character.h>
++#include <game/server/gamecontext.h>
++#include <game/server/player.h>
++
++#include <algorithm>
++#include <cmath>
++
++#define PROFILES_FILE "block_shop.txt"
++
++namespace
++{
++	// console commands outlive the controller, so they go through this pointer
++	CGameControllerMod *gs_pBlock = nullptr;
++
++	const char *const gs_apItemNames[] = {"Портальная пушка", "Суперджетпак", "Телепорт", "Эффекты"};
++	const char *const gs_apItemKeys[] = {"portal", "jet", "warp", "fx"};
++	const int gs_aPrices[] = {10, 30, 50, 100};
++
++	constexpr float TILE = 32.0f;
++	constexpr float PORTAL_RANGE = 1600.0f;
++	constexpr float PORTAL_TOUCH = 34.0f;
++
++	vec2 TileCenter(int x, int y)
++	{
++		return vec2(x * TILE + TILE / 2, y * TILE + TILE / 2);
++	}
++
++	vec2 Rotate(float Angle)
++	{
++		return vec2(std::cos(Angle), std::sin(Angle));
++	}
++}
++
++// ---------------------------------------------------------------- places
++
++void CGameControllerMod::InitPlaces()
++{
++	gs_pBlock = this;
++	const bool Granaj = str_comp(g_Config.m_SvMap, "granaj") == 0;
++
++	// the hut at the bottom of granaj
++	if(g_Config.m_SvBlockSellerX >= 0 && g_Config.m_SvBlockSellerY >= 0)
++		m_SellerPos = TileCenter(g_Config.m_SvBlockSellerX, g_Config.m_SvBlockSellerY);
++	else if(Granaj)
++		m_SellerPos = TileCenter(123, 296);
++
++	// the closed room in the top right corner of granaj
++	if(Granaj)
++	{
++		m_Arena.m_Valid = true;
++		m_Arena.m_Min = vec2(277 * TILE, 1 * TILE);
++		m_Arena.m_Max = vec2(370 * TILE, 57 * TILE);
++		m_Arena.m_PlayerSpawn = TileCenter(304, 24);
++		m_BotPos = TileCenter(349, 24);
++		m_Arena.m_vPerches = {TileCenter(304, 24), TileCenter(325, 15), TileCenter(349, 24)};
++	}
++	if(g_Config.m_SvBlockBotX >= 0 && g_Config.m_SvBlockBotY >= 0)
++		m_BotPos = TileCenter(g_Config.m_SvBlockBotX, g_Config.m_SvBlockBotY);
++}
++
++bool CGameControllerMod::InArena(vec2 Pos) const
++{
++	return m_Arena.m_Valid && Pos.x >= m_Arena.m_Min.x && Pos.x < m_Arena.m_Max.x && Pos.y >= m_Arena.m_Min.y && Pos.y < m_Arena.m_Max.y;
++}
++
++// ---------------------------------------------------------------- state
++
++bool CGameControllerMod::IsHumanTee(int ClientId)
++{
++	return ClientId >= 0 && ClientId < MAX_CLIENTS && GameServer()->m_apPlayers[ClientId] && !Server()->IsBot(ClientId);
++}
++
++int CGameControllerMod::Balance(int ClientId)
++{
++	const char *pName = Server()->ClientName(ClientId);
++	const auto Points = m_Points.find(pName);
++	const auto Profile = m_Profiles.find(pName);
++	return (Points == m_Points.end() ? 0 : Points->second) - (Profile == m_Profiles.end() ? 0 : Profile->second.m_Spent);
++}
++
++bool CGameControllerMod::HasItem(int ClientId, int Item)
++{
++	const auto It = m_Profiles.find(Server()->ClientName(ClientId));
++	return It != m_Profiles.end() && (It->second.m_Items & Item);
++}
++
++// bought powers work only in team 0 and never inside the arena: the fight there stays fair
++bool CGameControllerMod::PowersAllowed(CCharacter *pChr)
++{
++	return IsHumanTee(pChr->GetPlayer()->GetCid()) && pChr->Team() == 0 && !InArena(pChr->m_Pos);
++}
++
++bool CGameControllerMod::PortalGunActive(CCharacter *pChr)
++{
++	const int ClientId = pChr->GetPlayer()->GetCid();
++	return m_aClients[ClientId].m_PortalMode && pChr->GetActiveWeapon() == WEAPON_GUN && PowersAllowed(pChr) && HasItem(ClientId, ITEM_PORTAL);
++}
++
++bool CGameControllerMod::SuperJetActive(CCharacter *pChr)
++{
++	const int ClientId = pChr->GetPlayer()->GetCid();
++	const bool PortalMode = m_aClients[ClientId].m_PortalMode && HasItem(ClientId, ITEM_PORTAL);
++	return !PortalMode && PowersAllowed(pChr) && HasItem(ClientId, ITEM_JET);
++}
++
++// ---------------------------------------------------------------- hooks into the game
++
++bool CGameControllerMod::OnFireWeapon(CCharacter *pChr, vec2 Direction)
++{
++	if(!PortalGunActive(pChr))
++		return false;
++	PlacePortal(pChr, 0, pChr->LatestTarget());
++	return true;
++}
++
++// while the portal gun is out, the right mouse button makes the second portal instead of a hook
++void CGameControllerMod::FilterCoreInput(CCharacter *pChr, CNetObj_PlayerInput &Input)
++{
++	CClient &Client = m_aClients[pChr->GetPlayer()->GetCid()];
++	const bool Hook = Input.m_Hook != 0;
++	if(PortalGunActive(pChr))
++	{
++		if(Hook && !Client.m_PrevHook && !pChr->m_FreezeTime && !pChr->Core()->m_DeepFrozen)
++			PlacePortal(pChr, 1, vec2(Input.m_TargetX, Input.m_TargetY));
++		Input.m_Hook = 0;
++	}
++	Client.m_PrevHook = Hook;
++}
++
++// the client predicts with these, so it does not fight the server
++void CGameControllerMod::ModifyTuning(int ClientId, CTuningParams &Params)
++{
++	CCharacter *pChr = GameServer()->GetPlayerChar(ClientId);
++	if(!pChr)
++		return;
++	if(SuperJetActive(pChr))
++		Params.m_JetpackStrength = (float)Params.m_JetpackStrength * g_Config.m_SvBlockJetPower;
++	if(PortalGunActive(pChr))
++	{
++		Params.m_HookLength = 0.0f;
++		Params.m_HookFireSpeed = 0.0f;
++	}
++}
++
++float CGameControllerMod::ModifyJetpackStrength(CCharacter *pChr, float Strength)
++{
++	return SuperJetActive(pChr) ? Strength * g_Config.m_SvBlockJetPower : Strength;
++}
++
++// ---------------------------------------------------------------- portals
++
++void CGameControllerMod::PlacePortal(CCharacter *pChr, int Which, vec2 Target)
++{
++	const int ClientId = pChr->GetPlayer()->GetCid();
++	CPlayer *pPlayer = pChr->GetPlayer();
++	CClient &Client = m_aClients[ClientId];
++	CCollision *pCollision = GameServer()->Collision();
++
++	const vec2 Start = pChr->m_Pos;
++	vec2 Cursor = pPlayer->m_CameraInfo.ConvertTargetToWorld(Start, Target);
++	if(distance(Start, Cursor) > PORTAL_RANGE)
++		Cursor = Start + normalize(Cursor - Start) * PORTAL_RANGE;
++
++	// a wall on the way catches the portal, otherwise it hangs where the cursor is
++	CPortal Portal;
++	Portal.m_Set = true;
++	Portal.m_Pos = Cursor;
++	Portal.m_Normal = vec2(0, 0);
++	vec2 Hit, Before;
++	if(pCollision->IntersectLine(Start, Cursor, &Hit, &Before))
++	{
++		const int HitX = (int)(Hit.x / TILE), HitY = (int)(Hit.y / TILE);
++		const int FreeX = (int)(Before.x / TILE), FreeY = (int)(Before.y / TILE);
++		vec2 Normal = vec2(FreeX - HitX, FreeY - HitY);
++		if(Normal.x != 0 && Normal.y != 0)
++		{
++			// came in through a corner: take the side that is open
++			if(pCollision->IsSolid((HitX + (int)Normal.x) * 32 + 16, HitY * 32 + 16))
++				Normal.x = 0;
++			else
++				Normal.y = 0;
++		}
++		if(Normal == vec2(0, 0))
++			Normal = vec2(0, -1);
++		Normal = normalize(Normal);
++		Portal.m_Normal = Normal;
++		// flat on the face of the tile
++		if(Normal.x != 0)
++			Portal.m_Pos = vec2(HitX * TILE + (Normal.x > 0 ? TILE : 0) + Normal.x * 8, Before.y);
++		else
++			Portal.m_Pos = vec2(Before.x, HitY * TILE + (Normal.y > 0 ? TILE : 0) + Normal.y * 8);
++	}
++
++	const vec2 Exit = Portal.m_Pos + Portal.m_Normal * 22.0f;
++	if(InArena(Portal.m_Pos) || pCollision->TestBox(Exit, CCharacterCore::PhysicalSizeVec2()))
++	{
++		GameServer()->CreateSound(Start, SOUND_WEAPON_NOAMMO, CClientMask().set(ClientId));
++		return;
++	}
++
++	Client.m_aPortal[Which] = Portal;
++	Client.m_PortalLock = true;
++	Client.m_ShotTick = Server()->Tick();
++	Client.m_ShotFrom = Start;
++	Client.m_ShotPortal = Which;
++	GameServer()->CreateSound(Start, SOUND_LASER_FIRE);
++	GameServer()->CreateHammerHit(Portal.m_Pos);
++}
++
++void CGameControllerMod::TickPortals()
++{
++	for(int Id = 0; Id < MAX_CLIENTS; Id++)
++	{
++		CCharacter *pChr = GameServer()->GetPlayerChar(Id);
++		if(!pChr || !IsHumanTee(Id) || pChr->Team() != 0 || InArena(pChr->m_Pos))
++			continue;
++
++		const CPortal *pFrom = nullptr;
++		const CPortal *pTo = nullptr;
++		for(const CClient &Owner : m_aClients)
++		{
++			if(!Owner.m_aPortal[0].m_Set || !Owner.m_aPortal[1].m_Set)
++				continue;
++			for(int i = 0; i < 2 && !pFrom; i++)
++			{
++				if(distance(pChr->m_Pos, Owner.m_aPortal[i].m_Pos) < PORTAL_TOUCH)
++				{
++					pFrom = &Owner.m_aPortal[i];
++					pTo = &Owner.m_aPortal[1 - i];
++				}
++			}
++		}
++
++		// one must step out of a portal before it takes you again
++		if(!pFrom)
++		{
++			m_aClients[Id].m_PortalLock = false;
++			continue;
++		}
++		if(m_aClients[Id].m_PortalLock)
++			continue;
++
++		vec2 Velocity = pChr->Core()->m_Vel;
++		if(pTo->m_Normal != vec2(0, 0))
++		{
++			const vec2 In = pFrom->m_Normal != vec2(0, 0) ? pFrom->m_Normal : -normalize(Velocity);
++			const vec2 InSide = vec2(-In.y, In.x);
++			const vec2 OutSide = vec2(-pTo->m_Normal.y, pTo->m_Normal.x);
++			// the speed into one portal becomes the speed out of the other
++			const float Forward = std::max(absolute(dot(Velocity, In)), 8.0f);
++			Velocity = pTo->m_Normal * Forward + OutSide * dot(Velocity, InSide);
++		}
++
++		GameServer()->CreateSound(pChr->m_Pos, SOUND_WEAPON_SPAWN);
++		pChr->ResetHook();
++		GameServer()->Teleport(pChr, pTo->m_Pos + pTo->m_Normal * 22.0f);
++		pChr->SetRawVelocity(Velocity);
++		GameServer()->CreatePlayerSpawn(pChr->m_Pos);
++		m_aClients[Id].m_PortalLock = true;
++	}
++}
++
++// ---------------------------------------------------------------- powers
++
++void CGameControllerMod::TickPowers()
++{
++	for(int Id = 0; Id < MAX_CLIENTS; Id++)
++	{
++		CCharacter *pChr = GameServer()->GetPlayerChar(Id);
++		if(!pChr || !IsHumanTee(Id))
++			continue;
++		CClient &Client = m_aClients[Id];
++
++		const bool Jet = SuperJetActive(pChr);
++		const bool Gun = PortalGunActive(pChr);
++
++		// jetpack is given while allowed, and only what was given here is taken back
++		if(Jet && !pChr->Core()->m_Jetpack)
++		{
++			pChr->SetJetpack(true);
++			Client.m_GaveJet = true;
++		}
++		else if(!Jet && Client.m_GaveJet)
++		{
++			pChr->SetJetpack(false);
++			Client.m_GaveJet = false;
++		}
++
++		const int TuneKey = (Jet ? 1 : 0) | (Gun ? 2 : 0);
++		if(TuneKey != Client.m_TuneKey)
++		{
++			Client.m_TuneKey = TuneKey;
++			GameServer()->SendTuningParams(Id, pChr->m_TuneZone);
++		}
++
++		for(int i = TRAIL_LENGTH - 1; i > 0; i--)
++			if(Server()->Tick() % 2 == 0)
++				Client.m_aTrail[i] = Client.m_aTrail[i - 1];
++		Client.m_aTrail[0] = pChr->m_Pos;
++	}
++}
++
++// ---------------------------------------------------------------- seller
++
++void CGameControllerMod::TickSeller()
++{
++	CCharacter *pSeller = m_SellerId >= 0 ? GameServer()->GetPlayerChar(m_SellerId) : nullptr;
++	if(!pSeller)
++		return;
++
++	// stands still in the hut
++	if(distance(pSeller->m_Pos, m_SellerPos) > 48.0f)
++	{
++		GameServer()->Teleport(pSeller, m_SellerPos);
++		pSeller->ResetVelocity();
++	}
++
++	CCharacter *pNearest = nullptr;
++	for(int Id = 0; Id < MAX_CLIENTS; Id++)
++	{
++		CCharacter *pChr = GameServer()->GetPlayerChar(Id);
++		if(!pChr || !IsHumanTee(Id))
++			continue;
++		CClient &Client = m_aClients[Id];
++		const float Distance = distance(pChr->m_Pos, m_SellerPos);
++		if(Distance < 12 * TILE && (!pNearest || Distance < distance(pNearest->m_Pos, m_SellerPos)))
++			pNearest = pChr;
++
++		// 5 blocks to hear him, a bit further to be forgotten
++		const bool Near = Distance <= (Client.m_NearSeller ? 7 : 5) * TILE;
++		if(Near && !Client.m_NearSeller && Server()->Tick() - Client.m_GreetTick > 20 * Server()->TickSpeed())
++		{
++			Client.m_GreetTick = Server()->Tick();
++			static const char *const s_apHello[] = {
++				"Эй, путник! Заходи, не стой на пороге.",
++				"О, клиент! У меня сегодня отличный товар.",
++				"Тсс... Подойди ближе. Кое-что есть только для тебя.",
++				"Добро пожаловать в мою лавку под крышей!"};
++			char aBuf[256];
++			CNetMsg_Sv_Chat Msg;
++			Msg.m_Team = 0;
++			Msg.m_ClientId = m_SellerId;
++			Msg.m_pMessage = s_apHello[(Server()->Tick() / 7 + Id) % 4];
++			Server()->SendPackMsg(&Msg, MSGFLAG_VITAL, Id);
++			str_format(aBuf, sizeof(aBuf), "Плачу тебе не золотом, а киллами: у тебя %d. Напиши /shop, чтобы увидеть товар.", Balance(Id));
++			Msg.m_pMessage = aBuf;
++			Server()->SendPackMsg(&Msg, MSGFLAG_VITAL, Id);
++			GameServer()->SendEmoticon(m_SellerId, EMOTICON_HEARTS, -1);
++			pSeller->SetEmote(EMOTE_HAPPY, Server()->Tick() + 2 * Server()->TickSpeed());
++		}
++		if(Near && Server()->Tick() % Server()->TickSpeed() == 0)
++		{
++			char aBuf[512];
++			str_format(aBuf, sizeof(aBuf), "~ Лавка ~   киллы: %d", Balance(Id));
++			for(int i = 0; i < NUM_ITEMS; i++)
++			{
++				char aLine[96];
++				if(HasItem(Id, 1 << i))
++					str_format(aLine, sizeof(aLine), "\n%d. %s: куплено", i + 1, gs_apItemNames[i]);
++				else
++					str_format(aLine, sizeof(aLine), "\n%d. %s: %d  (/buy %d)", i + 1, gs_apItemNames[i], gs_aPrices[i], i + 1);
++				str_append(aBuf, aLine);
++			}
++			GameServer()->SendBroadcast(aBuf, Id);
++		}
++		Client.m_NearSeller = Near;
++	}
++
++	// he looks at whoever is around
++	CNetObj_PlayerInput Input = {};
++	Input.m_PlayerFlags = PLAYERFLAG_PLAYING;
++	const vec2 Look = pNearest ? pNearest->m_Pos - pSeller->m_Pos : vec2(-100, 0);
++	Input.m_TargetX = (int)Look.x;
++	Input.m_TargetY = (int)Look.y;
++	SendBotInput(m_SellerId, Input);
++}
++
++void CGameControllerMod::TickShop()
++{
++	TickPowers();
++	TickPortals();
++	TickSeller();
++}
++
++// ---------------------------------------------------------------- drawing
++
++// one of the game's own lasers from From to To, a dot if both are equal
++void CGameControllerMod::SnapLine(int SnappingClient, vec2 From, vec2 To, int LaserType)
++{
++	if(m_SnapIndex >= NUM_SNAP_IDS || NetworkClippedLine(GameServer(), SnappingClient, From, To))
++		return;
++	const CSnapContext Context(GameServer()->GetClientVersion(SnappingClient), Server()->IsSixup(SnappingClient), SnappingClient);
++	const int StartTick = LaserType == LASERTYPE_DOOR ? -1 : Server()->Tick();
++	GameServer()->SnapLaserObject(Context, m_aSnapIds[m_SnapIndex++], To, From, StartTick, -1, LaserType, 0);
++}
++
++void CGameControllerMod::Snap(int SnappingClient)
++{
++	CGameControllerDDNet::Snap(SnappingClient);
++	if(SnappingClient < 0)
++		return;
++	m_SnapIndex = 0;
++	SnapPortals(SnappingClient);
++	SnapFx(SnappingClient);
++}
++
++void CGameControllerMod::SnapPortals(int SnappingClient)
++{
++	const float Time = Server()->Tick() / (float)Server()->TickSpeed();
++	for(const CClient &Client : m_aClients)
++	{
++		for(int Which = 0; Which < 2; Which++)
++		{
++			const CPortal &Portal = Client.m_aPortal[Which];
++			if(!Portal.m_Set)
++				continue;
++			// rifle and shotgun lasers: blue and orange by default
++			const int Type = Which == 0 ? LASERTYPE_RIFLE : LASERTYPE_SHOTGUN;
++			const bool InAir = Portal.m_Normal == vec2(0, 0);
++			const vec2 Out = InAir ? vec2(1, 0) : Portal.m_Normal;
++			const vec2 Side = vec2(-Out.y, Out.x);
++			const float Height = 44.0f, Width = InAir ? 28.0f : 14.0f;
++			const auto Point = [&](float Angle, float Scale) {
++				return Portal.m_Pos + Side * (std::cos(Angle) * Height * Scale) + Out * (std::sin(Angle) * Width * Scale);
++			};
++			constexpr int SEGMENTS = 12;
++			for(int i = 0; i < SEGMENTS; i++)
++				SnapLine(SnappingClient, Point(i * 2 * pi / SEGMENTS, 1.0f), Point((i + 1) * 2 * pi / SEGMENTS, 1.0f), Type);
++			// sparks running round the rim and one falling into the middle
++			for(int i = 0; i < 3; i++)
++			{
++				const vec2 Spark = Point(Time * 4.0f + i * 2 * pi / 3, 0.65f);
++				SnapLine(SnappingClient, Spark, Spark, Type);
++			}
++			const vec2 Swirl = Point(-Time * 7.0f, 0.4f * (1.0f - std::fmod(Time * 1.5f, 1.0f)));
++			SnapLine(SnappingClient, Swirl, Swirl, Type);
++		}
++
++		// the shot flying from the tee to the new portal
++		const int Age = Server()->Tick() - Client.m_ShotTick;
++		if(Age >= 0 && Age < 8 && Client.m_aPortal[Client.m_ShotPortal].m_Set)
++		{
++			const vec2 End = Client.m_aPortal[Client.m_ShotPortal].m_Pos;
++			SnapLine(SnappingClient, mix(Client.m_ShotFrom, End, Age / 8.0f), End, Client.m_ShotPortal == 0 ? LASERTYPE_RIFLE : LASERTYPE_SHOTGUN);
++		}
++	}
++}
++
++void CGameControllerMod::SnapFx(int SnappingClient)
++{
++	const float Time = Server()->Tick() / (float)Server()->TickSpeed();
++	for(int Id = 0; Id < MAX_CLIENTS; Id++)
++	{
++		CCharacter *pChr = GameServer()->GetPlayerChar(Id);
++		if(!pChr || !IsHumanTee(Id) || !HasItem(Id, ITEM_FX) || !pChr->CanSnapCharacter(SnappingClient))
++			continue;
++		const int Fx = m_Profiles[Server()->ClientName(Id)].m_Fx;
++		const vec2 Pos = pChr->m_Pos;
++		if(Fx == 1) // wings of door lasers
++		{
++			const float Flap = std::sin(Time * 6.0f) * 0.35f;
++			for(int Side = -1; Side <= 1; Side += 2)
++			{
++				const vec2 Root = Pos + vec2(Side * 12.0f, -4.0f);
++				for(int i = 0; i < 3; i++)
++				{
++					const float Angle = -0.75f + i * 0.45f + Flap * (1.0f - i * 0.25f);
++					const float Length = 52.0f - i * 10.0f;
++					SnapLine(SnappingClient, Root, Root + vec2(Side * std::cos(Angle), std::sin(Angle)) * Length, LASERTYPE_DOOR);
++				}
++			}
++		}
++		else if(Fx == 2) // three lights in orbit
++		{
++			for(int i = 0; i < 3; i++)
++			{
++				const float Angle = Time * 3.0f + i * 2 * pi / 3;
++				const int Type = i == 0 ? LASERTYPE_RIFLE : (i == 1 ? LASERTYPE_SHOTGUN : LASERTYPE_FREEZE);
++				const vec2 Head = Pos + vec2(std::cos(Angle) * 44.0f, std::sin(Angle) * 20.0f);
++				SnapLine(SnappingClient, Pos + vec2(std::cos(Angle - 0.5f) * 44.0f, std::sin(Angle - 0.5f) * 20.0f), Head, Type);
++			}
++		}
++		else if(Fx == 3) // trail
++		{
++			const vec2 *pTrail = m_aClients[Id].m_aTrail;
++			for(int i = 1; i + 1 < TRAIL_LENGTH; i += 2)
++				if(distance(pTrail[i], pTrail[i + 1]) > 4.0f && distance(pTrail[i], pTrail[i + 1]) < 400.0f)
++					SnapLine(SnappingClient, pTrail[i + 1], pTrail[i], LASERTYPE_RIFLE);
++		}
++	}
++}
++
++// ---------------------------------------------------------------- chat commands
++
++void CGameControllerMod::RegisterCommands()
++{
++	gs_pBlock = this;
++	IConsole *pConsole = GameServer()->Console();
++	const int Flags = CFGFLAG_CHAT | CFGFLAG_SERVER;
++
++#define BLOCK_COMMAND(Name, Params, Help, Call) \
++	pConsole->Register( \
++		Name, Params, Flags, [](IConsole::IResult *pResult, void *pUser) { \
++			const int Id = pResult->m_ClientId; \
++			if(gs_pBlock && Id >= 0 && Id < MAX_CLIENTS && gs_pBlock->GameServer()->m_apPlayers[Id]) \
++				gs_pBlock->Call; \
++		}, \
++		nullptr, Help)
++
++	BLOCK_COMMAND("shop", "", "What the seller sells", ComShop(Id));
++	BLOCK_COMMAND("buy", "r[item]", "Buy an item near the seller", ComBuy(Id, pResult->GetString(0)));
++	BLOCK_COMMAND("portal", "", "Switch the pistol between portal gun and normal gun", ComPortal(Id));
++	BLOCK_COMMAND("warp", "", "Teleport to where you aim (bind r \"say /warp\")", ComWarp(Id));
++	BLOCK_COMMAND("arena", "", "Go to the arena to fight the bot", ComArena(Id));
++	BLOCK_COMMAND("leave", "", "Leave the arena", ComLeave(Id));
++	BLOCK_COMMAND("fx", "?i[number]", "Visual effect: 0 off, 1 wings, 2 orbit, 3 trail", ComFx(Id, pResult->NumArguments() ? pResult->GetInteger(0) : -1));
++#undef BLOCK_COMMAND
++
++	// for the server owner: give kills to try the shop
++	pConsole->Register(
++		"block_addkills", "i[amount] r[name]", CFGFLAG_SERVER, [](IConsole::IResult *pResult, void *pUser) {
++			if(!gs_pBlock)
++				return;
++			gs_pBlock->m_Points[pResult->GetString(1)] += pResult->GetInteger(0);
++			gs_pBlock->SavePoints();
++		},
++		nullptr, "Block mode: add kills to a nickname");
++}
++
++void CGameControllerMod::ComShop(int ClientId)
++{
++	char aBuf[256];
++	str_format(aBuf, sizeof(aBuf), "Лавка. Твои киллы: %d. Покупать рядом с продавцом (домик внизу).", Balance(ClientId));
++	GameServer()->SendChatTarget(ClientId, aBuf);
++	for(int i = 0; i < NUM_ITEMS; i++)
++	{
++		str_format(aBuf, sizeof(aBuf), "/buy %d  %s: %d%s", i + 1, gs_apItemNames[i], gs_aPrices[i], HasItem(ClientId, 1 << i) ? " (куплено)" : "");
++		GameServer()->SendChatTarget(ClientId, aBuf);
++	}
++}
++
++void CGameControllerMod::ComBuy(int ClientId, const char *pItem)
++{
++	int Item = -1;
++	for(int i = 0; i < NUM_ITEMS; i++)
++		if(str_comp_nocase(pItem, gs_apItemKeys[i]) == 0 || str_toint(pItem) == i + 1)
++			Item = i;
++	CCharacter *pChr = GameServer()->GetPlayerChar(ClientId);
++	if(Item < 0)
++	{
++		GameServer()->SendChatTarget(ClientId, "Такого товара нет. Смотри /shop.");
++		return;
++	}
++	if(!pChr || (m_SellerId >= 0 && distance(pChr->m_Pos, m_SellerPos) > 8 * TILE))
++	{
++		GameServer()->SendChatTarget(ClientId, "Подойди к продавцу: домик внизу карты.");
++		return;
++	}
++	if(HasItem(ClientId, 1 << Item))
++	{
++		GameServer()->SendChatTarget(ClientId, "Это у тебя уже есть.");
++		return;
++	}
++	char aBuf[256];
++	if(Balance(ClientId) < gs_aPrices[Item])
++	{
++		str_format(aBuf, sizeof(aBuf), "Не хватает киллов: нужно %d, у тебя %d.", gs_aPrices[Item], Balance(ClientId));
++		GameServer()->SendChatTarget(ClientId, aBuf);
++		return;
++	}
++
++	CProfile &Profile = m_Profiles[Server()->ClientName(ClientId)];
++	Profile.m_Spent += gs_aPrices[Item];
++	Profile.m_Items |= 1 << Item;
++	SaveProfiles();
++
++	static const char *const s_apHow[] = {
++		"Возьми пистолет: левая кнопка - синий портал, правая - оранжевый. /portal вернёт обычный пистолет.",
++		"Возьми пистолет и зажми огонь. С порталами сначала переключись: /portal.",
++		"Наведись и напиши /warp. Удобнее: в консоли F1 введи  bind r \"say /warp\"",
++		"Выбирай: /fx 1 крылья, /fx 2 огни, /fx 3 шлейф, /fx 0 выключить."};
++	str_format(aBuf, sizeof(aBuf), "Куплено: %s! %s", gs_apItemNames[Item], s_apHow[Item]);
++	GameServer()->SendChatTarget(ClientId, aBuf);
++	GameServer()->CreateSound(pChr->m_Pos, SOUND_PICKUP_GRENADE);
++	GameServer()->CreatePlayerSpawn(pChr->m_Pos);
++	pChr->GiveWeapon(WEAPON_GUN);
++}
++
++void CGameControllerMod::ComPortal(int ClientId)
++{
++	if(!HasItem(ClientId, ITEM_PORTAL))
++	{
++		GameServer()->SendChatTarget(ClientId, "Сначала купи портальную пушку: /shop.");
++		return;
++	}
++	CClient &Client = m_aClients[ClientId];
++	Client.m_PortalMode = !Client.m_PortalMode;
++	for(CPortal &Portal : Client.m_aPortal)
++		Portal.m_Set = false;
++	GameServer()->SendChatTarget(ClientId, Client.m_PortalMode ? "Пистолет: портальная пушка." : "Пистолет: обычный (и джетпак, если куплен).");
++}
++
++void CGameControllerMod::ComWarp(int ClientId)
++{
++	CCharacter *pChr = GameServer()->GetPlayerChar(ClientId);
++	CPlayer *pPlayer = GameServer()->m_apPlayers[ClientId];
++	if(!HasItem(ClientId, ITEM_WARP))
++	{
++		GameServer()->SendChatTarget(ClientId, "Сначала купи телепорт: /shop.");
++		return;
++	}
++	if(!pChr || !PowersAllowed(pChr) || pPlayer->IsPaused() || Server()->Tick() - m_aClients[ClientId].m_WarpTick < Server()->TickSpeed() / 2)
++		return;
++	// no escaping a block
++	if(pChr->m_FreezeTime || pChr->Core()->m_DeepFrozen || !pChr->Core()->m_AttachedPlayers.empty())
++	{
++		GameServer()->SendChatTarget(ClientId, "Нельзя телепортироваться во фризе или пока тебя держат хуком.");
++		return;
++	}
++	const vec2 Target = vec2(pChr->Core()->m_Input.m_TargetX, pChr->Core()->m_Input.m_TargetY);
++	const vec2 Pos = pPlayer->m_CameraInfo.ConvertTargetToWorld(pChr->m_Pos, Target);
++	CCollision *pCollision = GameServer()->Collision();
++	if(InArena(Pos) || Pos.x < 0 || Pos.y < 0 || Pos.x >= pCollision->GetWidth() * TILE || Pos.y >= pCollision->GetHeight() * TILE || pCollision->TestBox(Pos, CCharacterCore::PhysicalSizeVec2()))
++	{
++		GameServer()->CreateSound(pChr->m_Pos, SOUND_WEAPON_NOAMMO, CClientMask().set(ClientId));
++		return;
++	}
++	m_aClients[ClientId].m_WarpTick = Server()->Tick();
++	GameServer()->CreateDeath(pChr->m_Pos, ClientId);
++	pChr->ResetHook();
++	GameServer()->Teleport(pChr, Pos);
++	pChr->ResetVelocity();
++	GameServer()->CreatePlayerSpawn(Pos);
++}
++
++void CGameControllerMod::ComArena(int ClientId)
++{
++	CCharacter *pChr = GameServer()->GetPlayerChar(ClientId);
++	if(!m_Arena.m_Valid || !pChr || InArena(pChr->m_Pos))
++		return;
++	if(pChr->Team() != 0 || pChr->m_FreezeTime || pChr->Core()->m_DeepFrozen || !pChr->Core()->m_AttachedPlayers.empty())
++	{
++		GameServer()->SendChatTarget(ClientId, "На арену можно из нулевой команды, не во фризе и не на чужом хуке.");
++		return;
++	}
++	m_aClients[ClientId].m_InArena = true;
++	for(CPortal &Portal : m_aClients[ClientId].m_aPortal)
++		Portal.m_Set = false;
++	pChr->ResetHook();
++	GameServer()->Teleport(pChr, m_Arena.m_PlayerSpawn);
++	pChr->ResetVelocity();
++	GameServer()->SendChatTarget(ClientId, "Арена: покупки здесь не работают. /kill возвращает на арену, /leave выходит.");
++}
++
++void CGameControllerMod::ComLeave(int ClientId)
++{
++	CCharacter *pChr = GameServer()->GetPlayerChar(ClientId);
++	if(!m_aClients[ClientId].m_InArena || !pChr)
++		return;
++	if(pChr->m_FreezeTime || pChr->Core()->m_DeepFrozen || !pChr->Core()->m_AttachedPlayers.empty())
++	{
++		GameServer()->SendChatTarget(ClientId, "Из фриза и с чужого хука не уйти. /kill - начать заново.");
++		return;
++	}
++	m_aClients[ClientId].m_InArena = false;
++	m_aState[ClientId] = CBlockState();
++	pChr->Die(ClientId, WEAPON_SELF);
++}
++
++void CGameControllerMod::ComFx(int ClientId, int Fx)
++{
++	if(!HasItem(ClientId, ITEM_FX))
++	{
++		GameServer()->SendChatTarget(ClientId, "Сначала купи эффекты: /shop.");
++		return;
++	}
++	CProfile &Profile = m_Profiles[Server()->ClientName(ClientId)];
++	Profile.m_Fx = Fx >= 0 && Fx < NUM_FX ? Fx : (Profile.m_Fx + 1) % NUM_FX;
++	SaveProfiles();
++}
++
++// ---------------------------------------------------------------- saving
++
++// one line per player: "<spent> <items> <fx> <name>"
++void CGameControllerMod::LoadProfiles()
++{
++	CLineReader Reader;
++	if(!Reader.OpenFile(GameServer()->Storage()->OpenFile(PROFILES_FILE, IOFLAG_READ, IStorage::TYPE_SAVE)))
++		return;
++	while(const char *pLine = Reader.Get())
++	{
++		CProfile Profile;
++		const char *pItems = str_find(pLine, " ");
++		const char *pFx = pItems ? str_find(pItems + 1, " ") : nullptr;
++		const char *pName = pFx ? str_find(pFx + 1, " ") : nullptr;
++		if(!pName)
++			continue;
++		Profile.m_Spent = str_toint(pLine);
++		Profile.m_Items = str_toint(pItems + 1);
++		Profile.m_Fx = std::clamp(str_toint(pFx + 1), 0, NUM_FX - 1);
++		m_Profiles[pName + 1] = Profile;
++	}
++}
++
++void CGameControllerMod::SaveProfiles()
++{
++	IOHANDLE File = GameServer()->Storage()->OpenFile(PROFILES_FILE, IOFLAG_WRITE, IStorage::TYPE_SAVE);
++	if(!File)
++		return;
++	for(const auto &[Name, Profile] : m_Profiles)
++	{
++		char aBuf[128];
++		str_format(aBuf, sizeof(aBuf), "%d %d %d %s", Profile.m_Spent, Profile.m_Items, Profile.m_Fx, Name.c_str());
++		io_write(File, aBuf, str_length(aBuf));
++		io_write_newline(File);
++	}
++	io_close(File);
++}
+diff --git a/src/game/server/gamemodes/mod.cpp b/src/game/server/gamemodes/mod.cpp
+index 066eb46..c2260f4 100644
+--- a/src/game/server/gamemodes/mod.cpp
++++ b/src/game/server/gamemodes/mod.cpp
+@@ -20,9 +20,18 @@ CGameControllerMod::CGameControllerMod(class CGameContext *pGameServer) :
+ {
+ 	m_pGameType = g_Config.m_SvTestingCommands ? TEST_TYPE_NAME : GAME_TYPE_NAME;
+ 	LoadPoints();
++	LoadProfiles();
++	for(int &SnapId : m_aSnapIds)
++		SnapId = Server()->SnapNewId().value();
++	RegisterCommands();
++	InitPlaces();
+ }
+ 
+-CGameControllerMod::~CGameControllerMod() = default;
++CGameControllerMod::~CGameControllerMod()
++{
++	for(int SnapId : m_aSnapIds)
++		Server()->SnapFreeId(SnapId);
++}
+ 
+ void CGameControllerMod::Tick()
+ {
+@@ -62,6 +71,10 @@ void CGameControllerMod::Tick()
+ 		}
+ 		State.m_Frozen = Frozen;
+ 	}
++
++	ManageBots();
++	TickBots();
++	TickShop();
+ }
+ 
+ int CGameControllerMod::OnCharacterDeath(CCharacter *pVictim, CPlayer *pKiller, int Weapon)
+@@ -77,8 +90,23 @@ int CGameControllerMod::OnCharacterDeath(CCharacter *pVictim, CPlayer *pKiller,
+ 
+ void CGameControllerMod::OnCharacterSpawn(CCharacter *pChr)
+ {
+-	m_aState[pChr->GetPlayer()->GetCid()] = CBlockState();
++	const int ClientId = pChr->GetPlayer()->GetCid();
++	m_aState[ClientId] = CBlockState();
+ 	CGameControllerDDNet::OnCharacterSpawn(pChr);
++	m_aClients[ClientId].m_TuneKey = 0;
++	m_aClients[ClientId].m_GaveJet = false;
++	for(vec2 &Pos : m_aClients[ClientId].m_aTrail)
++		Pos = pChr->m_Pos;
++	// bots live at their places, arena players come back to the arena
++	if(ClientId == m_SellerId)
++	{
++		pChr->SetSolo(true);
++		GameServer()->Teleport(pChr, m_SellerPos);
++	}
++	else if(ClientId == m_BotId)
++		GameServer()->Teleport(pChr, m_BotPos);
++	else if(m_aClients[ClientId].m_InArena && m_Arena.m_Valid)
++		GameServer()->Teleport(pChr, m_Arena.m_PlayerSpawn);
+ }
+ 
+ void CGameControllerMod::OnPlayerDisconnect(CPlayer *pPlayer, const char *pReason)
+@@ -99,6 +127,11 @@ void CGameControllerMod::OnReset()
+ // the client id can be reused by another player
+ void CGameControllerMod::Forget(int ClientId)
+ {
++	m_aClients[ClientId] = CClient();
++	if(ClientId == m_SellerId)
++		m_SellerId = -1;
++	if(ClientId == m_BotId)
++		m_BotId = -1;
+ 	m_aState[ClientId] = CBlockState();
+ 	for(CBlockState &State : m_aState)
+ 	{
+@@ -148,6 +181,8 @@ void CGameControllerMod::SavePoints()
+ 		return;
+ 	for(const auto &[Name, Points] : m_Points)
+ 	{
++		if(m_BotId >= 0 && Name == Server()->ClientName(m_BotId))
++			continue;
+ 		char aBuf[128];
+ 		str_format(aBuf, sizeof(aBuf), "%d %s", Points, Name.c_str());
+ 		io_write(File, aBuf, str_length(aBuf));
+diff --git a/src/game/server/gamemodes/mod.h b/src/game/server/gamemodes/mod.h
+index e26852b..c66aa5c 100644
+--- a/src/game/server/gamemodes/mod.h
++++ b/src/game/server/gamemodes/mod.h
+@@ -3,18 +3,30 @@
+ 
+ #include "ddnet.h"
+ 
++#include <base/vmath.h>
++
+ #include <engine/shared/protocol.h>
+ 
++#include <generated/protocol.h>
++
+ #include <map>
+ #include <string>
++#include <vector>
+ 
+ // Block mode: hook a tee, it gets frozen, it respawns -> you get a point.
++// Points buy things in the shop, an AI bot fights in the arena.
+ class CGameControllerMod : public CGameControllerDDNet
+ {
+ public:
+ 	CGameControllerMod(class CGameContext *pGameServer);
+ 	~CGameControllerMod() override;
+ 
++	void Snap(int SnappingClient) override;
++	bool OnFireWeapon(class CCharacter *pChr, vec2 Direction) override;
++	void FilterCoreInput(class CCharacter *pChr, CNetObj_PlayerInput &Input) override;
++	void ModifyTuning(int ClientId, class CTuningParams &Params) override;
++	float ModifyJetpackStrength(class CCharacter *pChr, float Strength) override;
++
+ 	void Tick() override;
+ 	void OnReset() override;
+ 	int OnCharacterDeath(class CCharacter *pVictim, class CPlayer *pKiller, int Weapon) override;
+@@ -39,6 +51,128 @@ private:
+ 	// by nickname, so points survive reconnects, map changes and restarts
+ 	std::map<std::string, int> m_Points;
+ 
++	// ----- shop (block_shop.cpp) -----
++	enum
++	{
++		ITEM_PORTAL = 1 << 0,
++		ITEM_JET = 1 << 1,
++		ITEM_WARP = 1 << 2,
++		ITEM_FX = 1 << 3,
++	};
++	static constexpr int NUM_ITEMS = 4;
++	static constexpr int NUM_FX = 4; // off, wings, orbit, trail
++	static constexpr int TRAIL_LENGTH = 12;
++	static constexpr int NUM_SNAP_IDS = 2048;
++
++	// by nickname, like the points
++	struct CProfile
++	{
++		int m_Spent = 0;
++		int m_Items = 0;
++		int m_Fx = 1;
++	};
++	std::map<std::string, CProfile> m_Profiles;
++
++	struct CPortal
++	{
++		bool m_Set = false;
++		vec2 m_Pos;
++		vec2 m_Normal; // zero for a portal hanging in the air
++	};
++
++	struct CClient
++	{
++		CPortal m_aPortal[2];
++		bool m_PortalMode = true;
++		bool m_PortalLock = false;
++		bool m_PrevHook = false;
++		int m_ShotTick = -1000;
++		int m_ShotPortal = 0;
++		vec2 m_ShotFrom;
++		bool m_InArena = false;
++		bool m_GaveJet = false;
++		int m_TuneKey = 0;
++		int m_WarpTick = -1000;
++		bool m_NearSeller = false;
++		int m_GreetTick = -100000;
++		vec2 m_aTrail[TRAIL_LENGTH];
++	};
++	CClient m_aClients[MAX_CLIENTS];
++
++	int m_aSnapIds[NUM_SNAP_IDS];
++	int m_SnapIndex = 0;
++
++	int m_SellerId = -1;
++	int m_BotId = -1;
++	int m_BotsRetryTick = 0;
++
++	void RegisterCommands();
++	void TickShop();
++	void TickSeller();
++	void TickPortals();
++	void TickPowers();
++	void SnapPortals(int SnappingClient);
++	void SnapFx(int SnappingClient);
++	void SnapLine(int SnappingClient, vec2 From, vec2 To, int LaserType);
++	void PlacePortal(class CCharacter *pChr, int Which, vec2 Target);
++	void LoadProfiles();
++	void SaveProfiles();
++
++	int Balance(int ClientId);
++	bool HasItem(int ClientId, int Item);
++	bool PowersAllowed(class CCharacter *pChr);
++	bool PortalGunActive(class CCharacter *pChr);
++	bool SuperJetActive(class CCharacter *pChr);
++	bool IsHumanTee(int ClientId);
++
++	void ComShop(int ClientId);
++	void ComBuy(int ClientId, const char *pItem);
++	void ComPortal(int ClientId);
++	void ComWarp(int ClientId);
++	void ComArena(int ClientId);
++	void ComLeave(int ClientId);
++	void ComFx(int ClientId, int Fx);
++
++	// ----- places -----
++	struct CArena
++	{
++		bool m_Valid = false;
++		vec2 m_Min, m_Max, m_PlayerSpawn;
++		std::vector<vec2> m_vPerches; // standing places for the bot
++	};
++	CArena m_Arena;
++	vec2 m_SellerPos = vec2(0, 0); // zero: no such place on this map
++	vec2 m_BotPos = vec2(0, 0);
++	void InitPlaces();
++	bool InArena(vec2 Pos) const;
++
++	// ----- bots (block_bot.cpp) -----
++	struct CBotAction
++	{
++		int m_Direction = 0;
++		int m_Jump = 0;
++		int m_Hook = 0; // 0 release, 1 keep holding, 2 throw again
++		vec2 m_Aim = vec2(0, -1);
++		int m_Hammer = 0;
++	};
++	CBotAction m_Action;
++	int m_ActionTick = 0; // ticks since the action was chosen
++	int m_BotFire = 0;
++	int m_BotFarTicks = 0;
++	CNetObj_PlayerInput m_BotInput = {};
++	std::vector<uint8_t> m_vDanger; // tiles to the nearest freeze, arena only
++	int m_DangerWidth = 0;
++	std::vector<vec2> m_vHookSpots;
++
++	void ManageBots();
++	void TickBots();
++	void TickBotAi(class CCharacter *pBot);
++	void BuildDangerMap();
++	CBotAction PlanBot(class CCharacter *pBot, class CCharacter *pTarget);
++	void SendBotInput(int ClientId, const CNetObj_PlayerInput &Input);
++	int DangerAt(vec2 Pos) const;
++	bool FreezeAt(vec2 Pos) const;
++
+ 	void Forget(int ClientId);
+ 	void GivePoint(int Killer, int Victim);
+ 	void LoadPoints();
+diff --git a/src/game/server/player.h b/src/game/server/player.h
+index 6b04a54..34a0678 100644
+--- a/src/game/server/player.h
++++ b/src/game/server/player.h
+@@ -138,6 +138,7 @@ public:
+ 
+ private:
+ 	CTeeInfo m_TeeInfos;
++	friend class CGameControllerMod;
+ 	CNetObj_ClientInfo m_ClientInfo = {};
+ 	bool m_ClientInfoValid = false;
+ 
