@@ -1,12 +1,14 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 1d44554..eff0043 100644
+index 2e49609..5505e50 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -3190,6 +3190,8 @@ if(SERVER)
+@@ -3173,6 +3173,10 @@ if(SERVER)
      gamecontroller.h
      gamemodes/ddnet.cpp
      gamemodes/ddnet.h
 +    gamemodes/block_bot.cpp
++    gamemodes/block_ctf.cpp
++    gamemodes/block_ride.cpp
 +    gamemodes/block_shop.cpp
      gamemodes/mod.cpp
      gamemodes/mod.h
@@ -167,16 +169,16 @@ index 43f2054..10a5ff9 100644
  	void SendRconType(int ClientId, bool UsernameReq);
  	void SendCapabilities(int ClientId);
 diff --git a/src/engine/shared/config_variables.h b/src/engine/shared/config_variables.h
-index 6c76417..364d198 100644
+index f0b291f..c0a8986 100644
 --- a/src/engine/shared/config_variables.h
 +++ b/src/engine/shared/config_variables.h
-@@ -293,6 +293,13 @@ MACRO_CONFIG_INT(ClSkipStartMenu, cl_skip_start_menu, 0, 0, 1, CFGFLAG_CLIENT |
+@@ -273,6 +273,13 @@ MACRO_CONFIG_INT(ClSkipStartMenu, cl_skip_start_menu, 0, 0, 1, CFGFLAG_CLIENT |
  MACRO_CONFIG_INT(SvWarmup, sv_warmup, 0, 0, 0, CFGFLAG_SERVER, "Number of seconds to do warmup before round starts")
  MACRO_CONFIG_STR(SvMotd, sv_motd, 900, "", CFGFLAG_SERVER, "Message of the day to display for the clients")
  MACRO_CONFIG_INT(SvBlockHookTime, sv_block_hook_time, 3, 1, 10, CFGFLAG_SERVER, "Block mode: seconds after a hook during which a freeze counts for the hooker")
 +MACRO_CONFIG_INT(SvBlockBots, sv_block_bots, 1, 0, 1, CFGFLAG_SERVER, "Block mode: spawn the seller and the arena bot")
 +MACRO_CONFIG_INT(SvBlockBotSkill, sv_block_bot_skill, 2, 1, 3, CFGFLAG_SERVER, "Block mode: arena bot strength, 1 easy to 3 hard")
-+MACRO_CONFIG_INT(SvBlockJetPower, sv_block_jet_power, 12, 1, 40, CFGFLAG_SERVER, "Block mode: super jetpack strength multiplier")
++MACRO_CONFIG_INT(SvBlockJetPower, sv_block_jet_power, 5, 1, 40, CFGFLAG_SERVER, "Block mode: super jetpack strength multiplier")
 +MACRO_CONFIG_INT(SvBlockSellerX, sv_block_seller_x, -1, -1, 10000, CFGFLAG_SERVER, "Block mode: seller tile x, -1 = automatic on granaj")
 +MACRO_CONFIG_INT(SvBlockSellerY, sv_block_seller_y, -1, -1, 10000, CFGFLAG_SERVER, "Block mode: seller tile y")
 +MACRO_CONFIG_INT(SvBlockBotX, sv_block_bot_x, -1, -1, 10000, CFGFLAG_SERVER, "Block mode: arena bot tile x, -1 = automatic on granaj")
@@ -185,7 +187,7 @@ index 6c76417..364d198 100644
  MACRO_CONFIG_INT(SvTournamentMode, sv_tournament_mode, 0, 0, 1, CFGFLAG_SERVER, "Tournament mode. When enabled, players joins the server as spectator")
  MACRO_CONFIG_INT(SvSpamprotection, sv_spamprotection, 1, 0, 1, CFGFLAG_SERVER, "Spam protection for: team change, chat, skin change, emotes and votes")
 diff --git a/src/game/server/entities/character.cpp b/src/game/server/entities/character.cpp
-index f37c83e..987cd1d 100644
+index f37c83e..0d7d008 100644
 --- a/src/game/server/entities/character.cpp
 +++ b/src/game/server/entities/character.cpp
 @@ -289,7 +289,7 @@ void CCharacter::HandleJetpack()
@@ -197,21 +199,25 @@ index f37c83e..987cd1d 100644
  			TakeDamage(Direction * -1.0f * (Strength / 100.0f / 6.11f), 0, m_pPlayer->GetCid(), m_Core.m_ActiveWeapon);
  		}
  	}
-@@ -505,6 +505,13 @@ void CCharacter::FireWeapon()
+@@ -505,6 +505,17 @@ void CCharacter::FireWeapon()
  
  	vec2 ProjStartPos = m_Pos + Direction * GetProximityRadius() * 0.75f;
  
-+	if(GameServer()->m_pController->OnFireWeapon(this, Direction))
++	int ReloadTicks = Server()->TickSpeed() / 4;
++	if(GameServer()->m_pController->OnFireWeapon(this, Direction, ReloadTicks))
 +	{
-+		m_AttackTick = Server()->Tick();
-+		m_ReloadTimer = Server()->TickSpeed() / 4;
++		if(ReloadTicks >= 0)
++		{
++			m_AttackTick = Server()->Tick();
++			m_ReloadTimer = ReloadTicks;
++		}
 +		return;
 +	}
 +
  	switch(m_Core.m_ActiveWeapon)
  	{
  	case WEAPON_HAMMER:
-@@ -825,6 +832,7 @@ void CCharacter::PreTick()
+@@ -825,6 +836,7 @@ void CCharacter::PreTick()
  	Antibot()->OnCharacterTick(m_pPlayer->GetCid());
  
  	m_Core.m_Input = m_Input;
@@ -219,8 +225,34 @@ index f37c83e..987cd1d 100644
  	m_Core.Tick(true, !g_Config.m_SvNoWeakHook);
  }
  
+@@ -1070,6 +1082,7 @@ bool CCharacter::TakeDamage(vec2 Force, int Dmg, int From, int Weapon)
+ 
+ 	vec2 Temp = m_Core.m_Vel + Force;
+ 	m_Core.m_Vel = ClampVel(m_MoveRestrictions, Temp);
++	GameServer()->m_pController->OnTakeDamage(this, From, Weapon);
+ 
+ 	return true;
+ }
+@@ -2632,3 +2645,17 @@ void CCharacter::SwapClients(int Client1, int Client2)
+ 	const int HookedPlayer = m_Core.HookedPlayer();
+ 	m_Core.SetHookedPlayer(HookedPlayer == Client1 ? Client2 : (HookedPlayer == Client2 ? Client1 : HookedPlayer));
+ }
++
++// carried by the metro or a helicopter: no tiles are touched on the way
++void CCharacter::SetRidePos(vec2 Pos, vec2 Vel)
++{
++	m_Core.m_Pos = Pos;
++	m_Core.m_Vel = Vel;
++	m_Pos = Pos;
++	m_PrevPos = Pos;
++}
++
++void CCharacter::KeepNinja()
++{
++	m_Core.m_Ninja.m_ActivationTick = Server()->Tick();
++}
 diff --git a/src/game/server/entities/character.h b/src/game/server/entities/character.h
-index 3887dcc..33d9752 100644
+index 3887dcc..dd4d0bd 100644
 --- a/src/game/server/entities/character.h
 +++ b/src/game/server/entities/character.h
 @@ -73,6 +73,8 @@ public:
@@ -232,11 +264,75 @@ index 3887dcc..33d9752 100644
  	void OnDirectInput(const CNetObj_PlayerInput *pNewInput);
  	void ReleaseHook();
  	void ResetHook();
+@@ -87,6 +89,15 @@ public:
+ 	bool Spawn(class CPlayer *pPlayer, vec2 Pos);
+ 	bool Remove();
+ 
++	void SetRidePos(vec2 Pos, vec2 Vel);
++	void KeepNinja();
++	int Health() const { return m_Health; }
++	int Armor() const { return m_Armor; }
++	void SetHealthArmor(int Health, int Armor)
++	{
++		m_Health = Health;
++		m_Armor = Armor;
++	}
+ 	bool IncreaseHealth(int Amount);
+ 	bool IncreaseArmor(int Amount);
+ 
+diff --git a/src/game/server/entities/pickup.cpp b/src/game/server/entities/pickup.cpp
+index ec70518..fade524 100644
+--- a/src/game/server/entities/pickup.cpp
++++ b/src/game/server/entities/pickup.cpp
+@@ -8,6 +8,7 @@
+ 
+ #include <game/mapitems.h>
+ #include <game/server/gamecontext.h>
++#include <game/server/gamecontroller.h>
+ #include <game/server/player.h>
+ #include <game/teamscore.h>
+ 
+@@ -36,6 +37,9 @@ void CPickup::Tick()
+ {
+ 	Move();
+ 
++	if(GameServer()->m_pController->OnPickupTick(this))
++		return;
++
+ 	// Check if a player intersected us
+ 	CEntity *apEnts[MAX_CLIENTS];
+ 	int Num = GameWorld()->FindEntities(m_Pos, GetProximityRadius() + ms_CollisionExtraSize, apEnts, MAX_CLIENTS, CGameWorld::ENTTYPE_CHARACTER);
+@@ -167,7 +171,7 @@ void CPickup::TickPaused()
+ 
+ void CPickup::Snap(int SnappingClient)
+ {
+-	if(NetworkClipped(SnappingClient) || !GetId().has_value())
++	if(NetworkClipped(SnappingClient) || !GetId().has_value() || GameServer()->m_pController->IsPickupHidden(this, SnappingClient))
+ 		return;
+ 
+ 	int SnappingClientVersion = GameServer()->GetClientVersion(SnappingClient);
 diff --git a/src/game/server/gamecontext.cpp b/src/game/server/gamecontext.cpp
-index 20a9d5c..95780c0 100644
+index 20a9d5c..5cc0026 100644
 --- a/src/game/server/gamecontext.cpp
 +++ b/src/game/server/gamecontext.cpp
-@@ -1180,6 +1180,8 @@ void CGameContext::SendTuningParams(int ClientId, int Zone)
+@@ -372,6 +372,16 @@ void CGameContext::CreateHammerHit(vec2 Pos, CClientMask Mask)
+ 	}
+ }
+ 
++void CGameContext::CreateExplosionOnly(vec2 Pos)
++{
++	CNetEvent_Explosion *pEvent = m_Events.Create<CNetEvent_Explosion>(CClientMask().set());
++	if(pEvent)
++	{
++		pEvent->m_X = round_truncate(Pos.x);
++		pEvent->m_Y = round_truncate(Pos.y);
++	}
++}
++
+ void CGameContext::CreateExplosion(vec2 Pos, int Owner, int Weapon, bool NoDamage, int ActivatedTeam, CClientMask Mask)
+ {
+ 	// create the event
+@@ -1180,6 +1190,8 @@ void CGameContext::SendTuningParams(int ClientId, int Zone)
  		Params.m_HammerStrength = 0;
  	}
  
@@ -245,7 +341,7 @@ index 20a9d5c..95780c0 100644
  	CMsgPacker Msg(NETMSGTYPE_SV_TUNEPARAMS);
  	const int *pParams = Params.NetworkArray();
  	for(int i = 0; i < CTuningParams::Num(); i++)
-@@ -1323,7 +1325,7 @@ void CGameContext::OnTick()
+@@ -1323,7 +1335,7 @@ void CGameContext::OnTick()
  				int64_t Now = Server()->Tick();
  				for(int i = 0; i < MAX_CLIENTS; i++)
  				{
@@ -255,7 +351,7 @@ index 20a9d5c..95780c0 100644
  
  					if((IsKickVote() || IsSpecVote()) && (m_apPlayers[i]->GetTeam() == TEAM_SPECTATORS ||
 diff --git a/src/game/server/gamecontext.h b/src/game/server/gamecontext.h
-index 4eab150..6e81152 100644
+index 4eab150..602c282 100644
 --- a/src/game/server/gamecontext.h
 +++ b/src/game/server/gamecontext.h
 @@ -113,6 +113,7 @@ private:
@@ -266,17 +362,52 @@ index 4eab150..6e81152 100644
  	IServer *m_pServer;
  	IConfigManager *m_pConfigManager;
  	CConfig *m_pConfig;
+@@ -290,6 +291,7 @@ public:
+ 
+ 	// helper functions
+ 	void CreateDamageInd(vec2 Pos, float AngleMod, int Amount, CClientMask Mask = CClientMask().set());
++	void CreateExplosionOnly(vec2 Pos); // the sight of it, no push and no damage
+ 	void CreateExplosion(vec2 Pos, int Owner, int Weapon, bool NoDamage, int ActivatedTeam, CClientMask Mask = CClientMask().set());
+ 	void CreateHammerHit(vec2 Pos, CClientMask Mask = CClientMask().set());
+ 	void CreatePlayerSpawn(vec2 Pos, CClientMask Mask = CClientMask().set());
+diff --git a/src/game/server/gamecontroller.cpp b/src/game/server/gamecontroller.cpp
+index 8c18871..2d1e404 100644
+--- a/src/game/server/gamecontroller.cpp
++++ b/src/game/server/gamecontroller.cpp
+@@ -613,7 +613,6 @@ void IGameController::Snap(int SnappingClient)
+ 			GameInfo.m_GameStateFlags |= GAMESTATEFLAG_RACETIME;
+ 		}
+ 	}
+-	Server()->SnapNewItem(0, GameInfo);
+ 
+ 	CNetObj_GameInfoEx GameInfoEx = {};
+ 	GameInfoEx.m_Flags =
+@@ -646,6 +645,8 @@ void IGameController::Snap(int SnappingClient)
+ 	GameInfoEx.m_Version = GAMEINFO_CURVERSION;
+ 	GameInfoEx.m_MinTeamSize = g_Config.m_SvMinTeamSize;
+ 	GameInfoEx.m_MaxTeamSize = g_Config.m_SvMaxTeamSize;
++	ModifyGameInfo(SnappingClient, GameInfo, GameInfoEx);
++	Server()->SnapNewItem(0, GameInfo);
+ 	GameInfoEx.m_NumDDRaceTeams = NUM_DDRACE_TEAMS;
+ 	Server()->SnapNewItem(0, GameInfoEx);
+ 
 diff --git a/src/game/server/gamecontroller.h b/src/game/server/gamecontroller.h
-index c6239d4..90d9e79 100644
+index c6239d4..2e3272b 100644
 --- a/src/game/server/gamecontroller.h
 +++ b/src/game/server/gamecontroller.h
-@@ -202,6 +202,13 @@ public:
+@@ -202,6 +202,19 @@ public:
  	// false if the scoreboard shows points instead of race times
  	virtual bool ScoreIsTime() const { return true; }
  
 +	// hooks for game modes
-+	// true: the shot was consumed by the game mode
-+	virtual bool OnFireWeapon(class CCharacter *pChr, vec2 Direction) { return false; }
++	// true: the shot was consumed by the game mode, ReloadTicks < 0 means nothing was fired
++	virtual bool OnFireWeapon(class CCharacter *pChr, vec2 Direction, int &ReloadTicks) { return false; }
++	// true: the touch or the drawing of this map pickup is handled by the game mode
++	virtual bool OnPickupTick(class CPickup *pPickup) { return false; }
++	virtual bool IsPickupHidden(class CPickup *pPickup, int SnappingClient) { return false; }
++	virtual void OnTakeDamage(class CCharacter *pChr, int From, int Weapon) {}
++	virtual void ModifyGameInfo(int SnappingClient, CNetObj_GameInfo &GameInfo, CNetObj_GameInfoEx &GameInfoEx) {}
++	virtual int SnapPlayerTeam(int SnappingClient, class CPlayer *pPlayer, int Team) { return Team; }
 +	virtual void FilterCoreInput(class CCharacter *pChr, CNetObj_PlayerInput &Input) {}
 +	virtual void ModifyTuning(int ClientId, class CTuningParams &Params) {}
 +	virtual float ModifyJetpackStrength(class CCharacter *pChr, float Strength) { return Strength; }
@@ -286,10 +417,10 @@ index c6239d4..90d9e79 100644
  
 diff --git a/src/game/server/gamemodes/block_bot.cpp b/src/game/server/gamemodes/block_bot.cpp
 new file mode 100644
-index 0000000..4523186
+index 0000000..9251d50
 --- /dev/null
 +++ b/src/game/server/gamemodes/block_bot.cpp
-@@ -0,0 +1,537 @@
+@@ -0,0 +1,540 @@
 +// Block mode: the two server bots. The arena one looks ahead with the real game physics:
 +// every few ticks it plays many possible moves on a copy of the world and takes the best.
 +#include "mod.h"
@@ -386,6 +517,9 @@ index 0000000..4523186
 +		}
 +	};
 +	Manage(m_SellerId, m_SellerPos, "Торгаш", "SHOP", "santa_default", 1900288, 2555904);
++	const vec2 House = m_Metro.m_Valid ? vec2(1, 1) : vec2(0, 0); // seated by TickNpcs
++	Manage(m_DealerId, House, "Механик", "TECH", "default", 5635840, 2555904);
++	Manage(m_BarmanId, House, "Бармен", "BEER", "brownbear", 1769216, 1376000);
 +	Manage(m_BotId, m_BotPos, "Блокер", "BOT", "greensward", 16711680, 0);
 +}
 +
@@ -827,12 +961,1476 @@ index 0000000..4523186
 +	Input.m_Fire = m_BotFire;
 +	SendBotInput(m_BotId, Input);
 +}
+diff --git a/src/game/server/gamemodes/block_ctf.cpp b/src/game/server/gamemodes/block_ctf.cpp
+new file mode 100644
+index 0000000..bb2a0d0
+--- /dev/null
++++ b/src/game/server/gamemodes/block_ctf.cpp
+@@ -0,0 +1,797 @@
++// Block mode: the CTF arena with the vanilla Teeworlds rules, and the ninja arena.
++// DDNet itself has no damage, ammo or flags, so the arena brings its own.
++#include "mod.h"
++
++#include <base/math.h>
++#include <base/str.h>
++#include <base/time.h>
++
++#include <generated/protocol.h>
++
++#include <game/collision.h>
++#include <game/mapitems.h>
++#include <game/server/entities/character.h>
++#include <game/server/entities/pickup.h>
++#include <game/server/gamecontext.h>
++#include <game/server/player.h>
++
++#include <algorithm>
++#include <cmath>
++
++namespace
++{
++	constexpr float TILE = 32.0f;
++	constexpr int SCORE_LIMIT = 10; // captures
++	constexpr int MAX_AMMO = 10;
++	constexpr float LASER_REACH = 800.0f;
++
++	vec2 TileCenter(int x, int y) { return vec2(x * TILE + TILE / 2, y * TILE + TILE / 2); }
++
++	const char *const gs_apTeam[] = {"красных", "синих"};
++}
++
++void CGameControllerMod::InitZones()
++{
++	m_HasZones = true;
++	m_aFlags[0].m_Home = TileCenter(289, 76); // red, on the right
++	m_aFlags[1].m_Home = TileCenter(206, 76); // blue, on the left
++	for(CFlag &Flag : m_aFlags)
++		Flag.m_Pos = Flag.m_Home;
++}
++
++int CGameControllerMod::ZoneOfPos(vec2 Pos) const
++{
++	if(InArena(Pos))
++		return ZONE_ARENA;
++	if(!m_HasZones)
++		return ZONE_NONE;
++	const auto In = [&](float x0, float y0, float x1, float y1) {
++		return Pos.x >= x0 * TILE && Pos.x < x1 * TILE && Pos.y >= y0 * TILE && Pos.y < y1 * TILE;
++	};
++	if(In(202, 63, 295, 93))
++		return ZONE_CTF;
++	if(In(296, 63, 375, 93))
++		return ZONE_NINJA;
++	return ZONE_NONE;
++}
++
++bool CGameControllerMod::InSpecial(vec2 Pos) const
++{
++	return ZoneOfPos(Pos) != ZONE_NONE;
++}
++
++int CGameControllerMod::TeamCount(int Team) const
++{
++	int Count = 0;
++	for(int Id = 0; Id < MAX_CLIENTS; Id++)
++		Count += m_aClients[Id].m_Zone == ZONE_CTF && m_aTeam[Id] == Team;
++	return Count;
++}
++
++void CGameControllerMod::ChatAll(int Zone, const char *pText)
++{
++	for(int Id = 0; Id < MAX_CLIENTS; Id++)
++		if(GameServer()->m_apPlayers[Id] && !Server()->IsBot(Id) && m_aClients[Id].m_Zone == Zone)
++			GameServer()->SendChatTarget(Id, pText);
++}
++
++// DDNet fills the shields every tick to show how long a freeze lasts, in the arena they are real
++void CGameControllerMod::SetArmorProgress(CCharacter *pChr, int Progress)
++{
++	if(m_aClients[pChr->GetPlayer()->GetCid()].m_Zone != ZONE_CTF)
++		CGameControllerDDNet::SetArmorProgress(pChr, Progress);
++}
++
++// ---------------------------------------------------------------- spawning
++
++bool CGameControllerMod::CanSpawn(int Team, vec2 *pOutPos, int ClientId)
++{
++	if(!m_HasZones)
++		return CGameControllerDDNet::CanSpawn(Team, pOutPos, ClientId);
++	if(Team == TEAM_SPECTATORS)
++		return false;
++	const int Zone = ClientId >= 0 ? m_aClients[ClientId].m_Zone : (int)ZONE_NONE;
++	if(Zone == ZONE_CTF)
++	{
++		// a random spawn of the own team, as marked on the map
++		static const vec2 s_aaSpawns[2][3] = {
++			{TileCenter(264, 75), TileCenter(290, 75), TileCenter(267, 88)},
++			{TileCenter(205, 75), TileCenter(225, 75), TileCenter(223, 88)}};
++		*pOutPos = s_aaSpawns[m_aTeam[ClientId]][rand() % 3];
++		return true;
++	}
++	if(Zone == ZONE_NINJA)
++	{
++		static const vec2 s_aSpawns[] = {TileCenter(307, 85), TileCenter(318, 85), TileCenter(341, 85), TileCenter(362, 85)};
++		*pOutPos = s_aSpawns[rand() % 4];
++		return true;
++	}
++	// the red and blue spawns of the map belong to the CTF arena
++	CSpawnEval Eval;
++	EvaluateSpawnType(&Eval, SPAWNTYPE_DEFAULT, ClientId);
++	*pOutPos = Eval.m_Pos;
++	return Eval.m_Got;
++}
++
++bool CGameControllerMod::EnterZone(int ClientId, int Zone)
++{
++	CCharacter *pChr = GameServer()->GetPlayerChar(ClientId);
++	CClient &Client = m_aClients[ClientId];
++	if(!m_HasZones || !pChr || Client.m_Zone == Zone)
++		return false;
++	if(Client.m_Zone != ZONE_NONE)
++	{
++		GameServer()->SendChatTarget(ClientId, "Сначала выйди: /leave.");
++		return false;
++	}
++	if(pChr->Team() != 0 || IsRiding(ClientId) || pChr->m_FreezeTime || pChr->Core()->m_DeepFrozen || !pChr->Core()->m_AttachedPlayers.empty())
++	{
++		GameServer()->SendChatTarget(ClientId, "Сюда можно из нулевой команды, не из транспорта, не во фризе и не на чужом хуке.");
++		return false;
++	}
++	for(CPortal &Portal : Client.m_aPortal)
++		Portal.m_Set = false;
++	Client.m_Zone = Zone;
++	return true;
++}
++
++// back to life right away, in the new place
++static void Restart(CPlayer *pPlayer)
++{
++	pPlayer->KillCharacter(WEAPON_SELF, false);
++	pPlayer->Respawn();
++}
++
++void CGameControllerMod::ComCtf(int ClientId)
++{
++	if(m_aClients[ClientId].m_Zone == ZONE_CTF)
++		return;
++	const int Red = TeamCount(0), Blue = TeamCount(1);
++	if(m_CtfRunning && Red == Blue)
++	{
++		GameServer()->SendChatTarget(ClientId, "Матч уже идёт и команды равны. Подожди конца или второго игрока.");
++		return;
++	}
++	if(!EnterZone(ClientId, ZONE_CTF))
++		return;
++	m_aTeam[ClientId] = Red <= Blue ? 0 : 1;
++	m_aClients[ClientId].m_Ready = false;
++	Restart(GameServer()->m_apPlayers[ClientId]);
++	char aBuf[256];
++	str_format(aBuf, sizeof(aBuf), "%s теперь за %s. Всего: красные %d, синие %d.", Server()->ClientName(ClientId), gs_apTeam[m_aTeam[ClientId]], TeamCount(0), TeamCount(1));
++	ChatAll(ZONE_CTF, aBuf);
++	if(!m_CtfRunning)
++		GameServer()->SendChatTarget(ClientId, "Когда команды равны, все пишут /ready. Играем до 10 захватов флага. Выход: /leave.");
++}
++
++void CGameControllerMod::ComNinja(int ClientId)
++{
++	if(!EnterZone(ClientId, ZONE_NINJA))
++		return;
++	Restart(GameServer()->m_apPlayers[ClientId]);
++	GameServer()->SendChatTarget(ClientId, "Ниндзя-блок: катана всегда с тобой. Упал во фриз - /kill. Выход: /leave.");
++}
++
++void CGameControllerMod::ComReady(int ClientId)
++{
++	CClient &Client = m_aClients[ClientId];
++	if(Client.m_Zone != ZONE_CTF || m_CtfRunning)
++		return;
++	Client.m_Ready = !Client.m_Ready;
++	char aBuf[128];
++	str_format(aBuf, sizeof(aBuf), "%s %s", Server()->ClientName(ClientId), Client.m_Ready ? "готов." : "не готов.");
++	ChatAll(ZONE_CTF, aBuf);
++}
++
++void CGameControllerMod::CtfStart()
++{
++	m_CtfRunning = true;
++	m_aScore[0] = m_aScore[1] = 0;
++	m_vShots.clear();
++	m_PickupTaken.clear();
++	for(CFlag &Flag : m_aFlags)
++	{
++		Flag.m_Carrier = -1;
++		Flag.m_AtHome = true;
++		Flag.m_Pos = Flag.m_Home;
++	}
++	for(int Id = 0; Id < MAX_CLIENTS; Id++)
++		if(m_aClients[Id].m_Zone == ZONE_CTF && GameServer()->m_apPlayers[Id])
++			Restart(GameServer()->m_apPlayers[Id]);
++	ChatAll(ZONE_CTF, "Матч начался! До 10 захватов.");
++}
++
++void CGameControllerMod::CtfStop(const char *pReason)
++{
++	m_CtfRunning = false;
++	for(CFlag &Flag : m_aFlags)
++	{
++		Flag.m_Carrier = -1;
++		Flag.m_AtHome = true;
++		Flag.m_Pos = Flag.m_Home;
++	}
++	for(CClient &Client : m_aClients)
++		Client.m_Ready = false;
++	ChatAll(ZONE_CTF, pReason);
++}
++
++// fresh tee: full health, no armor, hammer and pistol
++void CGameControllerMod::CtfSpawn(CCharacter *pChr)
++{
++	const int ClientId = pChr->GetPlayer()->GetCid();
++	m_aClients[ClientId].m_Ammo = MAX_AMMO;
++	pChr->SetHealthArmor(10, 0);
++	for(int Weapon = WEAPON_SHOTGUN; Weapon < NUM_WEAPONS; Weapon++)
++		pChr->SetWeaponGot(Weapon, false);
++	pChr->SetWeaponGot(WEAPON_HAMMER, true);
++	pChr->SetWeaponGot(WEAPON_GUN, true);
++	pChr->SetWeaponAmmo(WEAPON_GUN, MAX_AMMO);
++	pChr->SetActiveWeapon(WEAPON_GUN);
++}
++
++void CGameControllerMod::CtfDropFlag(int ClientId)
++{
++	for(CFlag &Flag : m_aFlags)
++	{
++		if(Flag.m_Carrier != ClientId)
++			continue;
++		Flag.m_Carrier = -1;
++		Flag.m_Vel = vec2(0, 0);
++		Flag.m_DropTick = Server()->Tick();
++		GameServer()->CreateSoundGlobal(SOUND_CTF_DROP, ClientId);
++		ChatAll(ZONE_CTF, "Флаг выронили!");
++	}
++}
++
++void CGameControllerMod::CtfForget(int ClientId)
++{
++	if(m_aClients[ClientId].m_Zone != ZONE_CTF)
++		return;
++	CtfDropFlag(ClientId);
++	m_aClients[ClientId].m_Zone = ZONE_NONE;
++	m_aClients[ClientId].m_Ready = false;
++	if(m_CtfRunning && (!TeamCount(0) || !TeamCount(1)))
++		CtfStop("Матч прерван: в команде никого не осталось.");
++}
++
++// ---------------------------------------------------------------- weapons
++
++void CGameControllerMod::CtfHurt(CCharacter *pChr, int Dmg, int From, int Weapon)
++{
++	const int Victim = pChr->GetPlayer()->GetCid();
++	if(!pChr->IsAlive() || m_aClients[Victim].m_Zone != ZONE_CTF || From < 0 || m_aClients[From].m_Zone != ZONE_CTF)
++		return;
++	// no friendly fire, own grenades hurt half
++	if(From != Victim && m_aTeam[From] == m_aTeam[Victim])
++		return;
++	if(From == Victim)
++		Dmg = std::max(1, Dmg / 2);
++	if(Dmg <= 0)
++		return;
++
++	int Health = pChr->Health(), Armor = pChr->Armor();
++	GameServer()->CreateDamageInd(pChr->m_Pos, 0, Dmg);
++	// armor takes all but one point of a hit
++	if(Armor)
++	{
++		if(Dmg > 1)
++		{
++			Health--;
++			Dmg--;
++		}
++		const int Taken = std::min(Dmg, Armor);
++		Armor -= Taken;
++		Dmg -= Taken;
++	}
++	Health -= Dmg;
++	pChr->SetHealthArmor(std::max(Health, 0), Armor);
++
++	if(From != Victim)
++		GameServer()->CreateSound(GameServer()->m_apPlayers[From]->m_ViewPos, SOUND_HIT, CClientMask().set(From));
++	if(Health <= 0)
++		pChr->Die(From, Weapon);
++	else
++	{
++		GameServer()->CreateSound(pChr->m_Pos, Dmg > 2 ? SOUND_PLAYER_PAIN_LONG : SOUND_PLAYER_PAIN_SHORT);
++		pChr->SetEmote(EMOTE_PAIN, Server()->Tick() + Server()->TickSpeed() / 2);
++	}
++}
++
++void CGameControllerMod::CtfDamage(CCharacter *pChr, vec2 Force, int Dmg, int From, int Weapon)
++{
++	// the push comes first, it also goes to team mates
++	pChr->AddVelocity(Force);
++	CtfHurt(pChr, Dmg, From, Weapon);
++}
++
++// the ninja dash of the game reports its hits here
++void CGameControllerMod::OnTakeDamage(CCharacter *pChr, int From, int Weapon)
++{
++	if(Weapon == WEAPON_NINJA)
++		CtfHurt(pChr, 9, From, Weapon);
++}
++
++bool CGameControllerMod::CtfFire(CCharacter *pChr, vec2 Direction, int &ReloadTicks)
++{
++	const int ClientId = pChr->GetPlayer()->GetCid();
++	const int Weapon = pChr->GetActiveWeapon();
++	if(Weapon == WEAPON_NINJA)
++		return false; // the game's own dash
++
++	const auto Reload = [&](int Milliseconds) { ReloadTicks = Milliseconds * Server()->TickSpeed() / 1000; };
++	const vec2 Start = pChr->m_Pos + Direction * pChr->GetProximityRadius() * 0.75f;
++	m_aClients[ClientId].m_LastShotTick = Server()->Tick();
++	if(Weapon != WEAPON_HAMMER)
++	{
++		const int Ammo = pChr->GetWeaponAmmo(Weapon);
++		if(Ammo > 0)
++			pChr->SetWeaponAmmo(Weapon, Ammo - 1);
++	}
++
++	switch(Weapon)
++	{
++	case WEAPON_HAMMER:
++	{
++		Reload(125);
++		GameServer()->CreateSound(pChr->m_Pos, SOUND_HAMMER_FIRE);
++		for(int Id = 0; Id < MAX_CLIENTS; Id++)
++		{
++			CCharacter *pTarget = GameServer()->GetPlayerChar(Id);
++			if(!pTarget || pTarget == pChr || distance(pTarget->m_Pos, Start) > pChr->GetProximityRadius() * 1.5f)
++				continue;
++			const vec2 Dir = pTarget->m_Pos == pChr->m_Pos ? vec2(0, -1) : normalize(pTarget->m_Pos - pChr->m_Pos);
++			GameServer()->CreateHammerHit(pTarget->m_Pos);
++			CtfDamage(pTarget, vec2(0, -1) + normalize(Dir + vec2(0, -1.1f)) * 10.0f, 3, ClientId, Weapon);
++			Reload(333);
++		}
++		break;
++	}
++	case WEAPON_GUN:
++		Reload(125);
++		m_vShots.push_back({ClientId, Weapon, Start, Direction, Server()->Tick()});
++		GameServer()->CreateSound(pChr->m_Pos, SOUND_GUN_FIRE);
++		break;
++	case WEAPON_SHOTGUN:
++	{
++		Reload(500);
++		const float aSpread[] = {-0.185f, -0.070f, 0.0f, 0.070f, 0.185f};
++		const float SpeedDiff = GameServer()->GlobalTuning()->m_ShotgunSpeeddiff;
++		for(int i = -2; i <= 2; i++)
++		{
++			const float Angle = angle(Direction) + aSpread[i + 2];
++			const float Speed = mix(SpeedDiff, 1.0f, 1.0f - std::abs(i) / 2.0f);
++			m_vShots.push_back({ClientId, Weapon, Start, vec2(std::cos(Angle), std::sin(Angle)) * Speed, Server()->Tick()});
++		}
++		GameServer()->CreateSound(pChr->m_Pos, SOUND_SHOTGUN_FIRE);
++		break;
++	}
++	case WEAPON_GRENADE:
++		Reload(500);
++		m_vShots.push_back({ClientId, Weapon, Start, Direction, Server()->Tick()});
++		GameServer()->CreateSound(pChr->m_Pos, SOUND_GRENADE_FIRE);
++		break;
++	case WEAPON_LASER:
++	{
++		Reload(800);
++		GameServer()->CreateSound(pChr->m_Pos, SOUND_LASER_FIRE);
++		// one bounce off a wall
++		vec2 From = pChr->m_Pos, Dir = Direction;
++		float Reach = LASER_REACH;
++		for(int Bounce = 0; Bounce < 2 && Reach > 1.0f; Bounce++)
++		{
++			vec2 Wall = From + Dir * Reach, Before = Wall;
++			const bool HitWall = GameServer()->Collision()->IntersectLine(From, Wall, &Wall, &Before) != 0;
++			vec2 Hit;
++			CCharacter *pOwn = Bounce == 0 ? pChr : nullptr;
++			CCharacter *pTarget = GameServer()->m_World.IntersectCharacter(From, Wall, 0.0f, Hit, pOwn);
++			if(pTarget)
++			{
++				m_vBeams.push_back({From, Hit, Server()->Tick()});
++				CtfDamage(pTarget, vec2(0, 0), 5, ClientId, Weapon);
++				break;
++			}
++			m_vBeams.push_back({From, Wall, Server()->Tick()});
++			if(!HitWall)
++				break;
++			GameServer()->CreateSound(Wall, SOUND_LASER_BOUNCE);
++			vec2 Pos = Before, Vel = Dir * 4.0f;
++			GameServer()->Collision()->MovePoint(&Pos, &Vel, 1.0f, nullptr);
++			Reach -= distance(From, Before);
++			From = Pos;
++			Dir = normalize(Vel);
++		}
++		break;
++	}
++	default:
++		break;
++	}
++	return true;
++}
++
++void CGameControllerMod::CtfExplode(int Owner, vec2 Pos)
++{
++	// NoDamage still pushes in DDNet, so only the event is wanted: an empty team gets no push
++	GameServer()->CreateExplosionOnly(Pos);
++	GameServer()->CreateSound(Pos, SOUND_GRENADE_EXPLODE);
++	const float Radius = 135.0f, Inner = 48.0f;
++	for(int Id = 0; Id < MAX_CLIENTS; Id++)
++	{
++		CCharacter *pTarget = GameServer()->GetPlayerChar(Id);
++		if(!pTarget || m_aClients[Id].m_Zone != ZONE_CTF)
++			continue;
++		const vec2 Diff = pTarget->m_Pos - Pos;
++		const float Distance = length(Diff);
++		if(Distance > Radius + CCharacterCore::PhysicalSize())
++			continue;
++		const vec2 Dir = Distance > 0.0f ? Diff / Distance : vec2(0, -1);
++		const float Near = 1.0f - std::clamp((Distance - Inner) / (Radius - Inner), 0.0f, 1.0f);
++		if(Near > 0.0f)
++			CtfDamage(pTarget, Dir * (12.0f * Near), (int)std::lround(6.0f * Near), Owner, WEAPON_GRENADE);
++	}
++}
++
++void CGameControllerMod::TickShots()
++{
++	const CTuningParams *pTuning = GameServer()->GlobalTuning();
++	for(size_t i = 0; i < m_vShots.size();)
++	{
++		const CShot Shot = m_vShots[i];
++		float Curvature, Speed, Lifetime;
++		if(Shot.m_Weapon == WEAPON_GRENADE)
++		{
++			Curvature = pTuning->m_GrenadeCurvature;
++			Speed = pTuning->m_GrenadeSpeed;
++			Lifetime = pTuning->m_GrenadeLifetime;
++		}
++		else if(Shot.m_Weapon == WEAPON_SHOTGUN)
++		{
++			Curvature = pTuning->m_ShotgunCurvature;
++			Speed = pTuning->m_ShotgunSpeed;
++			Lifetime = 0.25f;
++		}
++		else
++		{
++			Curvature = pTuning->m_GunCurvature;
++			Speed = pTuning->m_GunSpeed;
++			Lifetime = pTuning->m_GunLifetime;
++		}
++		const float Time = (Server()->Tick() - Shot.m_StartTick) / (float)Server()->TickSpeed();
++		const vec2 Prev = CalcPos(Shot.m_Start, Shot.m_Dir, Curvature, Speed, std::max(Time - 1.0f / Server()->TickSpeed(), 0.0f));
++		vec2 Cur = CalcPos(Shot.m_Start, Shot.m_Dir, Curvature, Speed, Time);
++
++		const bool HitWall = GameServer()->Collision()->IntersectLine(Prev, Cur, &Cur, nullptr) != 0;
++		vec2 Hit;
++		CCharacter *pOwner = GameServer()->GetPlayerChar(Shot.m_Owner);
++		CCharacter *pTarget = GameServer()->m_World.IntersectCharacter(Prev, Cur, 6.0f, Hit, pOwner);
++		if(!pTarget && !HitWall && Time < Lifetime)
++		{
++			i++;
++			continue;
++		}
++		m_vShots.erase(m_vShots.begin() + i);
++		if(Shot.m_Weapon == WEAPON_GRENADE)
++			CtfExplode(Shot.m_Owner, pTarget ? Hit : Cur);
++		else if(pTarget)
++		{
++			const vec2 Push = Shot.m_Weapon == WEAPON_SHOTGUN ? normalize(Shot.m_Dir) * 2.0f : vec2(0, 0);
++			CtfDamage(pTarget, Push, 1, Shot.m_Owner, Shot.m_Weapon);
++		}
++	}
++	std::erase_if(m_vBeams, [&](const CBeam &Beam) { return Server()->Tick() - Beam.m_Tick > Server()->TickSpeed() / 5; });
++}
++
++// ---------------------------------------------------------------- pickups
++
++bool CGameControllerMod::OnPickupTick(CPickup *pPickup)
++{
++	if(!m_HasZones || ZoneOfPos(pPickup->m_Pos) != ZONE_CTF)
++		return false;
++	const auto Taken = m_PickupTaken.find(pPickup);
++	if(Taken != m_PickupTaken.end())
++	{
++		if(Server()->Tick() < Taken->second)
++			return true;
++		m_PickupTaken.erase(Taken);
++		GameServer()->CreateSound(pPickup->m_Pos, SOUND_WEAPON_SPAWN);
++	}
++
++	for(int Id = 0; Id < MAX_CLIENTS; Id++)
++	{
++		CCharacter *pChr = GameServer()->GetPlayerChar(Id);
++		if(!pChr || m_aClients[Id].m_Zone != ZONE_CTF || distance(pChr->m_Pos, pPickup->m_Pos) > 14.0f + pChr->GetProximityRadius())
++			continue;
++		int Seconds = 15;
++		int Sound = -1;
++		if(pPickup->Type() == POWERUP_HEALTH || pPickup->Type() == POWERUP_FREEZE)
++		{
++			if(pChr->Health() >= 10)
++				continue;
++			pChr->SetHealthArmor(pChr->Health() + 1, pChr->Armor());
++			Sound = SOUND_PICKUP_HEALTH;
++		}
++		else if(pPickup->Type() == POWERUP_ARMOR)
++		{
++			if(pChr->Armor() >= 10)
++				continue;
++			pChr->SetHealthArmor(pChr->Health(), pChr->Armor() + 1);
++			Sound = SOUND_PICKUP_ARMOR;
++		}
++		else if(pPickup->Type() == POWERUP_WEAPON)
++		{
++			const int Weapon = pPickup->Subtype();
++			if(pChr->GetWeaponGot(Weapon) && pChr->GetWeaponAmmo(Weapon) >= MAX_AMMO)
++				continue;
++			pChr->GiveWeapon(Weapon);
++			pChr->SetWeaponAmmo(Weapon, MAX_AMMO);
++			GameServer()->SendWeaponPickup(Id, Weapon);
++			Sound = Weapon == WEAPON_GRENADE ? SOUND_PICKUP_GRENADE : SOUND_PICKUP_SHOTGUN;
++		}
++		else if(pPickup->Type() == POWERUP_NINJA)
++		{
++			pChr->GiveNinja();
++			Seconds = 90;
++			Sound = SOUND_PICKUP_NINJA;
++		}
++		else
++			continue;
++		GameServer()->CreateSound(pPickup->m_Pos, Sound);
++		m_PickupTaken[pPickup] = Server()->Tick() + Seconds * Server()->TickSpeed();
++		break;
++	}
++	return true;
++}
++
++bool CGameControllerMod::IsPickupHidden(CPickup *pPickup, int SnappingClient)
++{
++	const auto Taken = m_PickupTaken.find(pPickup);
++	return Taken != m_PickupTaken.end() && Server()->Tick() < Taken->second;
++}
++
++// ---------------------------------------------------------------- flags
++
++void CGameControllerMod::TickFlags()
++{
++	const int Now = Server()->Tick();
++	for(int Team = 0; Team < 2; Team++)
++	{
++		CFlag &Flag = m_aFlags[Team];
++		if(Flag.m_Carrier >= 0)
++		{
++			CCharacter *pCarrier = GameServer()->GetPlayerChar(Flag.m_Carrier);
++			if(!pCarrier)
++			{
++				CtfDropFlag(Flag.m_Carrier);
++				continue;
++			}
++			Flag.m_Pos = pCarrier->m_Pos;
++			// brought to the own flag, which must be at home
++			CFlag &Own = m_aFlags[1 - Team];
++			if(Own.m_AtHome && distance(pCarrier->m_Pos, Own.m_Home) < 42.0f)
++			{
++				const int Scorer = Flag.m_Carrier;
++				m_aScore[1 - Team]++;
++				Flag.m_Carrier = -1;
++				Flag.m_AtHome = true;
++				Flag.m_Pos = Flag.m_Home;
++				GameServer()->CreateSoundGlobal(SOUND_CTF_CAPTURE);
++				char aBuf[256];
++				str_format(aBuf, sizeof(aBuf), "%s захватил флаг! Красные %d : %d Синие", Server()->ClientName(Scorer), m_aScore[0], m_aScore[1]);
++				ChatAll(ZONE_CTF, aBuf);
++				if(m_aScore[1 - Team] >= SCORE_LIMIT)
++				{
++					str_format(aBuf, sizeof(aBuf), "Победа %s! %d : %d. Новый матч - снова /ready.", Team == 1 ? "красных" : "синих", m_aScore[0], m_aScore[1]);
++					CtfStop(aBuf);
++					return;
++				}
++			}
++			continue;
++		}
++
++		if(!Flag.m_AtHome)
++		{
++			Flag.m_Vel.y += GameServer()->GlobalTuning()->m_Gravity;
++			GameServer()->Collision()->MoveBox(&Flag.m_Pos, &Flag.m_Vel, vec2(14.0f, 14.0f), vec2(0, 0));
++		}
++		for(int Id = 0; Id < MAX_CLIENTS; Id++)
++		{
++			CCharacter *pChr = GameServer()->GetPlayerChar(Id);
++			if(!pChr || m_aClients[Id].m_Zone != ZONE_CTF || distance(pChr->m_Pos, Flag.m_Pos) > 42.0f)
++				continue;
++			if(m_aTeam[Id] != Team)
++			{
++				Flag.m_Carrier = Id;
++				Flag.m_AtHome = false;
++				GameServer()->CreateSoundGlobal(SOUND_CTF_GRAB_EN, Id);
++				char aBuf[128];
++				str_format(aBuf, sizeof(aBuf), "%s взял флаг %s!", Server()->ClientName(Id), gs_apTeam[Team]);
++				ChatAll(ZONE_CTF, aBuf);
++				break;
++			}
++			// touching the own dropped flag sends it home
++			if(!Flag.m_AtHome)
++			{
++				Flag.m_AtHome = true;
++				Flag.m_Pos = Flag.m_Home;
++				GameServer()->CreateSoundGlobal(SOUND_CTF_RETURN, Id);
++				ChatAll(ZONE_CTF, "Флаг вернули на базу.");
++				break;
++			}
++		}
++		if(!Flag.m_AtHome && Flag.m_Carrier < 0 && Now - Flag.m_DropTick > 30 * Server()->TickSpeed())
++		{
++			Flag.m_AtHome = true;
++			Flag.m_Pos = Flag.m_Home;
++			ChatAll(ZONE_CTF, "Флаг вернулся на базу.");
++		}
++	}
++}
++
++void CGameControllerMod::CtfBroadcast()
++{
++	const int Red = TeamCount(0), Blue = TeamCount(1);
++	for(int Id = 0; Id < MAX_CLIENTS; Id++)
++	{
++		if(m_aClients[Id].m_Zone != ZONE_CTF || !GameServer()->m_apPlayers[Id])
++			continue;
++		char aBuf[256];
++		str_format(aBuf, sizeof(aBuf), "Разминка. Ты за %s. Красные %d, синие %d\n%s", gs_apTeam[m_aTeam[Id]], Red, Blue,
++			Red != Blue || !Red ? "Нужны равные команды" : (m_aClients[Id].m_Ready ? "Ждём остальных" : "Напиши /ready"));
++		GameServer()->SendBroadcast(aBuf, Id);
++	}
++}
++
++void CGameControllerMod::TickCtf()
++{
++	if(!m_HasZones)
++		return;
++	TickShots();
++
++	int Players = 0, Ready = 0;
++	for(int Id = 0; Id < MAX_CLIENTS; Id++)
++	{
++		CCharacter *pChr = GameServer()->GetPlayerChar(Id);
++		CClient &Client = m_aClients[Id];
++		if(Client.m_Zone != ZONE_CTF)
++			continue;
++		Players++;
++		Ready += Client.m_Ready;
++		// the pistol reloads itself while it rests
++		if(pChr && pChr->GetWeaponGot(WEAPON_GUN) && pChr->GetWeaponAmmo(WEAPON_GUN) < MAX_AMMO &&
++			Server()->Tick() - Client.m_LastShotTick > Server()->TickSpeed() / 2 && Server()->Tick() % (Server()->TickSpeed() / 2) == 0)
++		{
++			pChr->SetWeaponAmmo(WEAPON_GUN, pChr->GetWeaponAmmo(WEAPON_GUN) + 1);
++		}
++	}
++
++	if(m_CtfRunning)
++		TickFlags();
++	else if(Players)
++	{
++		if(Ready == Players && TeamCount(0) == TeamCount(1) && TeamCount(0) > 0)
++			CtfStart();
++		else if(Server()->Tick() % Server()->TickSpeed() == 0)
++			CtfBroadcast();
++	}
++}
++
++void CGameControllerMod::TickNinja()
++{
++	for(int Id = 0; Id < MAX_CLIENTS; Id++)
++	{
++		CCharacter *pChr = GameServer()->GetPlayerChar(Id);
++		if(!pChr || m_aClients[Id].m_Zone != ZONE_NINJA)
++			continue;
++		if(!pChr->GetWeaponGot(WEAPON_NINJA))
++			pChr->GiveNinja();
++		pChr->KeepNinja(); // the sword never runs out here
++	}
++}
++
++// ---------------------------------------------------------------- what the player sees
++
++void CGameControllerMod::ModifyGameInfo(int SnappingClient, CNetObj_GameInfo &GameInfo, CNetObj_GameInfoEx &GameInfoEx)
++{
++	if(SnappingClient < 0 || m_aClients[SnappingClient].m_Zone != ZONE_CTF)
++		return;
++	// inside the arena the client behaves as in vanilla CTF: hearts, shields, ammo, team colors
++	GameInfo.m_GameFlags = GAMEFLAG_TEAMS | GAMEFLAG_FLAGS;
++	GameInfo.m_ScoreLimit = SCORE_LIMIT;
++	GameInfo.m_WarmupTimer = 0;
++	GameInfo.m_GameStateFlags &= ~GAMESTATEFLAG_RACETIME;
++	GameInfoEx.m_Flags &= ~(GAMEINFOFLAG_UNLIMITED_AMMO | GAMEINFOFLAG_PREDICT_DDRACE | GAMEINFOFLAG_PREDICT_DDRACE_TILES);
++	GameInfoEx.m_Flags |= GAMEINFOFLAG_PREDICT_VANILLA;
++	GameInfoEx.m_Flags2 &= ~GAMEINFOFLAG2_HUD_DDRACE;
++	GameInfoEx.m_Flags2 |= GAMEINFOFLAG2_HUD_HEALTH_ARMOR | GAMEINFOFLAG2_HUD_AMMO;
++}
++
++int CGameControllerMod::SnapPlayerTeam(int SnappingClient, CPlayer *pPlayer, int Team)
++{
++	if(SnappingClient < 0 || m_aClients[SnappingClient].m_Zone != ZONE_CTF)
++		return Team;
++	const int ClientId = pPlayer->GetCid();
++	return m_aClients[ClientId].m_Zone == ZONE_CTF ? m_aTeam[ClientId] : TEAM_SPECTATORS;
++}
++
++void CGameControllerMod::SnapCtf(int SnappingClient)
++{
++	if(m_aClients[SnappingClient].m_Zone != ZONE_CTF)
++		return;
++
++	CNetObj_GameData GameData = {};
++	GameData.m_TeamscoreRed = m_aScore[0];
++	GameData.m_TeamscoreBlue = m_aScore[1];
++	int aCarrier[2];
++	for(int Team = 0; Team < 2; Team++)
++	{
++		const CFlag &Flag = m_aFlags[Team];
++		int Carrier = Flag.m_Carrier;
++		if(Carrier >= 0 && !Server()->Translate(Carrier, SnappingClient))
++			Carrier = -1;
++		aCarrier[Team] = Flag.m_Carrier >= 0 && Carrier >= 0 ? Carrier : (Flag.m_AtHome ? FLAG_ATSTAND : FLAG_TAKEN);
++
++		CNetObj_Flag Object = {};
++		Object.m_X = (int)Flag.m_Pos.x;
++		Object.m_Y = (int)Flag.m_Pos.y;
++		Object.m_Team = Team;
++		Server()->SnapNewItem(Team, Object);
++	}
++	GameData.m_FlagCarrierRed = aCarrier[0];
++	GameData.m_FlagCarrierBlue = aCarrier[1];
++	Server()->SnapNewItem(0, GameData);
++
++	const CSnapContext Context(GameServer()->GetClientVersion(SnappingClient), Server()->IsSixup(SnappingClient), SnappingClient);
++	for(const CShot &Shot : m_vShots)
++	{
++		if(m_SnapIndex >= NUM_SNAP_IDS)
++			break;
++		CNetObj_Projectile Projectile = {};
++		Projectile.m_X = (int)Shot.m_Start.x;
++		Projectile.m_Y = (int)Shot.m_Start.y;
++		Projectile.m_VelX = (int)(Shot.m_Dir.x * 100.0f);
++		Projectile.m_VelY = (int)(Shot.m_Dir.y * 100.0f);
++		Projectile.m_Type = Shot.m_Weapon;
++		Projectile.m_StartTick = Shot.m_StartTick;
++		Server()->SnapNewItem(m_aSnapIds[m_SnapIndex++], Projectile);
++	}
++	for(const CBeam &Beam : m_vBeams)
++	{
++		if(m_SnapIndex >= NUM_SNAP_IDS)
++			break;
++		GameServer()->SnapLaserObject(Context, m_aSnapIds[m_SnapIndex++], Beam.m_To, Beam.m_From, Beam.m_Tick, -1, LASERTYPE_RIFLE, 0);
++	}
++}
++
++// ---------------------------------------------------------------- the clock
++
++// the time of the server's computer, huge, in the ring in the top left corner of granaj
++void CGameControllerMod::SnapClock(int SnappingClient)
++{
++	if(!m_HasZones)
++		return;
++	char aTime[16];
++	str_timestamp_format(aTime, sizeof(aTime), "%H%M");
++
++	// seven segments: top, top right, bottom right, bottom, bottom left, top left, middle
++	static const int s_aDigits[10] = {0x3f, 0x06, 0x5b, 0x4f, 0x66, 0x6d, 0x7d, 0x07, 0x7f, 0x6f};
++	constexpr float W = 80.0f, H = 176.0f, GAP = 24.0f, COLON = 56.0f;
++	const vec2 Center = vec2(15 * TILE, 11.5f * TILE);
++	float x = Center.x - (4 * W + 2 * GAP + COLON) / 2;
++	const float y = Center.y - H / 2;
++	for(int i = 0; i < 4; i++)
++	{
++		const vec2 a = vec2(x, y), b = vec2(x + W, y), c = vec2(x + W, y + H / 2), d = vec2(x + W, y + H),
++			   e = vec2(x, y + H), f = vec2(x, y + H / 2);
++		const vec2 aaSegments[7][2] = {{a, b}, {b, c}, {c, d}, {e, d}, {f, e}, {a, f}, {f, c}};
++		const int Lit = s_aDigits[(aTime[i] - '0') % 10];
++		for(int s = 0; s < 7; s++)
++			if(Lit & (1 << s))
++				SnapLine(SnappingClient, aaSegments[s][0], aaSegments[s][1], LASERTYPE_DOOR);
++		x += W + (i == 1 ? COLON : GAP);
++		if(i == 1)
++		{
++			const float Middle = x - COLON / 2;
++			for(float Dot : {H * 0.3f, H * 0.7f})
++				SnapLine(SnappingClient, vec2(Middle, y + Dot - 6), vec2(Middle, y + Dot + 6), LASERTYPE_DOOR);
++		}
++	}
++}
+diff --git a/src/game/server/gamemodes/block_ride.cpp b/src/game/server/gamemodes/block_ride.cpp
+new file mode 100644
+index 0000000..4d2a3d2
+--- /dev/null
++++ b/src/game/server/gamemodes/block_ride.cpp
+@@ -0,0 +1,655 @@
++// Block mode: the flying metro and the helicopters. Only lasers and the tee itself, no new graphics.
++#include "mod.h"
++
++#include <base/math.h>
++#include <base/str.h>
++
++#include <generated/protocol.h>
++
++#include <game/collision.h>
++#include <game/server/entities/character.h>
++#include <game/server/gamecontext.h>
++#include <game/server/player.h>
++
++#include <algorithm>
++#include <cmath>
++
++namespace
++{
++	constexpr float TILE = 32.0f;
++
++	constexpr float METRO_SPEED = 22.0f; // pixels per tick
++	constexpr float METRO_HALF = 17.0f;
++	constexpr int METRO_SIT_SECONDS = 6;
++
++	constexpr float HELI_SPEEDS[] = {8.0f, 11.0f, 14.0f, 17.0f};
++	const vec2 HELI_SIZE = vec2(48.0f, 40.0f);
++	const vec2 PAD_POS = vec2(157 * TILE, 215 * TILE - 24.0f);
++	constexpr float LOWER_CITY_TOP = 132 * TILE;
++	constexpr float CLAW_LENGTH = 56.0f;
++	constexpr int GRAB_SECONDS = 5;
++
++	// tiles
++	vec2 T(float x, float y) { return vec2(x * TILE, y * TILE); }
++
++	const char *const gs_apStopNames[] = {"Низ", "Лавка механика", "Вертолётная площадка", "Beer"};
++	const vec2 gs_aStops[] = {T(141, 307.5f), T(141, 262.5f), T(141, 213.5f), T(222, 165.5f)};
++	// where one stands after getting out
++	const vec2 gs_aExits[] = {T(141, 307.5f), T(136.5f, 263.5f), T(137.5f, 214.5f), T(216.5f, 165.5f)};
++	const vec2 JUNCTION = T(141, 224.5f);
++}
++
++void CGameControllerMod::InitRides()
++{
++	m_Metro = CMetro();
++	m_Metro.m_Valid = true;
++	m_Metro.m_Pos = gs_aStops[0];
++}
++
++// ---------------------------------------------------------------- the track
++
++void CGameControllerMod::BuildRoute(int From, int To)
++{
++	// from every stop to the junction
++	const auto Branch = [](int Stop) {
++		std::vector<vec2> vPath = {gs_aStops[Stop]};
++		if(Stop == 3) // Beer: down the shaft, across the sky, through the one tile corridor
++		{
++			for(const vec2 &Point : {T(222, 172), T(218, 174.5f), T(182, 174.5f), T(174, 182), T(171, 195), T(171, 212), T(172.5f, 213.5f), T(172.5f, 224.5f)})
++				vPath.push_back(Point);
++		}
++		vPath.push_back(JUNCTION);
++		return vPath;
++	};
++	std::vector<vec2> vPath;
++	if(From <= 1 && To <= 1) // the same shaft
++		vPath = {gs_aStops[From], gs_aStops[To]};
++	else
++	{
++		vPath = Branch(From);
++		std::vector<vec2> vBack = Branch(To);
++		vPath.insert(vPath.end(), vBack.rbegin() + 1, vBack.rend());
++	}
++	m_Metro.m_vPath = vPath;
++	m_Metro.m_Travelled = 0.0f;
++	m_Metro.m_Length = 0.0f;
++	for(size_t i = 1; i < vPath.size(); i++)
++		m_Metro.m_Length += distance(vPath[i - 1], vPath[i]);
++}
++
++vec2 CGameControllerMod::PathPos(float Distance) const
++{
++	const std::vector<vec2> &vPath = m_Metro.m_vPath;
++	for(size_t i = 1; i < vPath.size(); i++)
++	{
++		const float Part = distance(vPath[i - 1], vPath[i]);
++		if(Distance <= Part && Part > 0.0f)
++			return mix(vPath[i - 1], vPath[i], std::max(Distance, 0.0f) / Part);
++		Distance -= Part;
++	}
++	return vPath.empty() ? m_Metro.m_Pos : vPath.back();
++}
++
++int CGameControllerMod::StopAt(vec2 Pos) const
++{
++	const auto In = [&](float x0, float y0, float x1, float y1) {
++		return Pos.x >= x0 * TILE && Pos.x < x1 * TILE && Pos.y >= y0 * TILE && Pos.y < y1 * TILE;
++	};
++	if(In(134, 301, 149, 308))
++		return 0;
++	if(InShopHouse(Pos))
++		return 1;
++	if(In(135, 206, 170, 215))
++		return 2;
++	if(InTavern(Pos))
++		return 3;
++	return -1;
++}
++
++// how many ticks the own tee runs ahead of what the server sends
++int CGameControllerMod::SnapLead(int ClientId) const
++{
++	const CPlayer *pPlayer = GameServer()->m_apPlayers[ClientId];
++	return pPlayer ? std::clamp(pPlayer->m_Latency.m_Min * Server()->TickSpeed() / 1000 + 1, 0, 10) : 0;
++}
++
++bool CGameControllerMod::IsRiding(int ClientId) const
++{
++	if(ClientId < 0 || ClientId >= MAX_CLIENTS)
++		return false;
++	if(m_Metro.m_Rider == ClientId || m_aHelis[ClientId].m_Flying)
++		return true;
++	return std::any_of(std::begin(m_aHelis), std::end(m_aHelis), [&](const CHeli &Heli) { return Heli.m_Flying && Heli.m_Grabbed == ClientId; });
++}
++
++// ---------------------------------------------------------------- metro
++
++void CGameControllerMod::MetroDepart(int To)
++{
++	BuildRoute(m_Metro.m_Stop, To);
++	m_Metro.m_Dest = To;
++	m_Metro.m_Arrived = false;
++	GameServer()->CreateSound(m_Metro.m_Pos, SOUND_WEAPON_SWITCH);
++}
++
++void CGameControllerMod::MetroBoard(CCharacter *pChr)
++{
++	const int ClientId = pChr->GetPlayer()->GetCid();
++	CClient &Client = m_aClients[ClientId];
++	m_Metro.m_Rider = ClientId;
++	m_Metro.m_Select = (m_Metro.m_Stop + 1) % NUM_STOPS;
++	m_Metro.m_IdleTick = Server()->Tick();
++	m_Metro.m_Arrived = false;
++	m_Metro.m_Caller = -1;
++	// keys held while getting in do not count
++	Client.m_PrevRawJump = true;
++	Client.m_PrevRawDirection = Client.m_RawDirection;
++	Client.m_LeftCabin = false;
++	pChr->ResetHook();
++	pChr->SetSolo(true);
++	pChr->SetRidePos(m_Metro.m_Pos, vec2(0, 0));
++	GameServer()->CreateSound(m_Metro.m_Pos, SOUND_WEAPON_SWITCH);
++}
++
++// out of the cabin, onto the floor of this stop
++void CGameControllerMod::MetroUnboard()
++{
++	const int ClientId = m_Metro.m_Rider;
++	m_Metro.m_Rider = -1;
++	m_Metro.m_Arrived = false;
++	CCharacter *pChr = ClientId >= 0 ? GameServer()->GetPlayerChar(ClientId) : nullptr;
++	if(!pChr)
++		return;
++	pChr->SetSolo(false);
++	GameServer()->Teleport(pChr, gs_aExits[m_Metro.m_Stop]);
++	pChr->ResetVelocity();
++	GameServer()->SendBroadcast("", ClientId);
++	GameServer()->CreatePlayerSpawn(gs_aExits[m_Metro.m_Stop]);
++}
++
++void CGameControllerMod::MetroCall(CCharacter *pChr)
++{
++	const int ClientId = pChr->GetPlayer()->GetCid();
++	const int Stop = StopAt(pChr->m_Pos);
++	CClient &Client = m_aClients[ClientId];
++	if(!m_Metro.m_Valid || Stop < 0 || pChr->Team() != 0 || IsRiding(ClientId))
++		return;
++	if(pChr->m_FreezeTime || pChr->Core()->m_DeepFrozen || !pChr->Core()->m_AttachedPlayers.empty())
++	{
++		GameServer()->SendChatTarget(ClientId, "Во фризе и на чужом хуке метро не заберёт.");
++		return;
++	}
++	if(Server()->Tick() < Client.m_MetroBlockTick)
++	{
++		GameServer()->SendChatTarget(ClientId, "Подожди несколько секунд.");
++		return;
++	}
++	if(m_Metro.m_Rider >= 0 || m_Metro.m_Dest >= 0)
++	{
++		if(m_Metro.m_Caller != ClientId)
++			GameServer()->SendChatTarget(ClientId, "Метро занято.");
++		return;
++	}
++	if(m_Metro.m_Stop == Stop)
++	{
++		MetroBoard(pChr);
++		return;
++	}
++	m_Metro.m_Home = m_Metro.m_Stop;
++	m_Metro.m_Caller = ClientId;
++	MetroDepart(Stop);
++	GameServer()->SendChatTarget(ClientId, "Метро едет к тебе.");
++}
++
++void CGameControllerMod::ComMetro(int ClientId)
++{
++	CCharacter *pChr = GameServer()->GetPlayerChar(ClientId);
++	if(!pChr)
++		return;
++	if(StopAt(pChr->m_Pos) < 0)
++	{
++		GameServer()->SendChatTarget(ClientId, "Тут нет остановки. Остановки: земля внизу, лавка механика, площадка, Beer.");
++		return;
++	}
++	MetroCall(pChr);
++}
++
++void CGameControllerMod::TickMetro()
++{
++	if(!m_Metro.m_Valid)
++		return;
++	const int Now = Server()->Tick();
++	const int Speed = Server()->TickSpeed();
++
++	// walking into a standing cabin gets one in
++	for(int Id = 0; Id < MAX_CLIENTS; Id++)
++	{
++		CCharacter *pChr = GameServer()->GetPlayerChar(Id);
++		if(!pChr || !IsHumanTee(Id))
++			continue;
++		const bool Inside = distance(pChr->m_Pos, m_Metro.m_Pos) < METRO_HALF + 6.0f;
++		if(!Inside)
++		{
++			if(m_Metro.m_Rider != Id)
++				m_aClients[Id].m_LeftCabin = true;
++		}
++		else if(m_Metro.m_Rider < 0 && m_Metro.m_Dest < 0 && m_aClients[Id].m_LeftCabin && Now >= m_aClients[Id].m_MetroBlockTick &&
++			pChr->Team() == 0 && !pChr->m_FreezeTime && !IsRiding(Id))
++		{
++			MetroBoard(pChr);
++		}
++	}
++
++	if(m_Metro.m_Dest >= 0)
++	{
++		m_Metro.m_Travelled += METRO_SPEED;
++		m_Metro.m_Pos = PathPos(m_Metro.m_Travelled);
++		if(m_Metro.m_Travelled >= m_Metro.m_Length)
++		{
++			m_Metro.m_Stop = m_Metro.m_Dest;
++			m_Metro.m_Dest = -1;
++			m_Metro.m_Pos = gs_aStops[m_Metro.m_Stop];
++			m_Metro.m_IdleTick = Now;
++			m_Metro.m_Arrived = m_Metro.m_Rider >= 0;
++			GameServer()->CreateSound(m_Metro.m_Pos, SOUND_HOOK_ATTACH_GROUND);
++
++			// it came for someone who is still waiting at the stop
++			CCharacter *pCaller = m_Metro.m_Caller >= 0 ? GameServer()->GetPlayerChar(m_Metro.m_Caller) : nullptr;
++			if(m_Metro.m_Rider < 0 && pCaller)
++			{
++				if(StopAt(pCaller->m_Pos) == m_Metro.m_Stop && !pCaller->m_FreezeTime && pCaller->Core()->m_AttachedPlayers.empty())
++					MetroBoard(pCaller);
++				else
++					m_Metro.m_IdleTick = Now; // waits a little, then leaves
++			}
++		}
++	}
++
++	if(m_Metro.m_Rider >= 0)
++	{
++		const int Id = m_Metro.m_Rider;
++		CCharacter *pChr = GameServer()->GetPlayerChar(Id);
++		CClient &Client = m_aClients[Id];
++		if(!pChr)
++		{
++			m_Metro.m_Rider = -1;
++			return;
++		}
++		const vec2 Next = m_Metro.m_Dest >= 0 ? PathPos(m_Metro.m_Travelled + METRO_SPEED) : m_Metro.m_Pos;
++		pChr->SetRidePos(m_Metro.m_Pos, Next - m_Metro.m_Pos);
++
++		const bool Jump = Client.m_RawJump && !Client.m_PrevRawJump;
++		const int Turn = Client.m_RawDirection != Client.m_PrevRawDirection ? Client.m_RawDirection : 0;
++		Client.m_PrevRawJump = Client.m_RawJump;
++		Client.m_PrevRawDirection = Client.m_RawDirection;
++		if(m_Metro.m_Dest >= 0)
++			return;
++
++		const int Left = METRO_SIT_SECONDS - (Now - m_Metro.m_IdleTick) / Speed;
++		if(m_Metro.m_Arrived)
++		{
++			if(Jump || Left <= 0)
++			{
++				if(!Jump)
++					Client.m_MetroBlockTick = Now + METRO_SIT_SECONDS * Speed;
++				MetroUnboard();
++			}
++			else if((Now - m_Metro.m_IdleTick) % 25 == 0)
++			{
++				char aBuf[256];
++				str_format(aBuf, sizeof(aBuf), "Приехали: %s\nПробел - выйти (%d)", gs_apStopNames[m_Metro.m_Stop], Left);
++				GameServer()->SendBroadcast(aBuf, Id);
++			}
++			return;
++		}
++
++		if(Turn)
++			m_Metro.m_Select = (m_Metro.m_Select + Turn + NUM_STOPS) % NUM_STOPS;
++		if(Jump)
++		{
++			if(m_Metro.m_Select == m_Metro.m_Stop)
++				MetroUnboard();
++			else
++			{
++				GameServer()->SendBroadcast("", Id);
++				MetroDepart(m_Metro.m_Select);
++			}
++		}
++		else if(Left <= 0)
++		{
++			Client.m_MetroBlockTick = Now + METRO_SIT_SECONDS * Speed;
++			MetroUnboard();
++		}
++		else if(Turn || (Now - m_Metro.m_IdleTick) % 25 == 0)
++		{
++			char aBuf[512];
++			str_format(aBuf, sizeof(aBuf), "~ Метро ~  A/D - выбор, пробел - поехали (%d)", Left);
++			for(int i = 0; i < NUM_STOPS; i++)
++			{
++				char aLine[96];
++				str_format(aLine, sizeof(aLine), "\n%s %s%s", i == m_Metro.m_Select ? ">>" : "  ", gs_apStopNames[i], i == m_Metro.m_Stop ? " (выйти)" : "");
++				str_append(aBuf, aLine);
++			}
++			GameServer()->SendBroadcast(aBuf, Id);
++		}
++		return;
++	}
++
++	// empty: go back to where it was called from
++	if(m_Metro.m_Dest < 0 && m_Metro.m_Home >= 0)
++	{
++		CCharacter *pCaller = m_Metro.m_Caller >= 0 ? GameServer()->GetPlayerChar(m_Metro.m_Caller) : nullptr;
++		// the caller has not got in yet, give them a moment
++		if(pCaller && StopAt(pCaller->m_Pos) == m_Metro.m_Stop && Now - m_Metro.m_IdleTick < METRO_SIT_SECONDS * Speed)
++			return;
++		const int Home = m_Metro.m_Home;
++		m_Metro.m_Home = -1;
++		m_Metro.m_Caller = -1;
++		if(Home != m_Metro.m_Stop)
++			MetroDepart(Home);
++	}
++}
++
++void CGameControllerMod::SnapMetro(int SnappingClient)
++{
++	if(!m_Metro.m_Valid)
++		return;
++	vec2 Pos = m_Metro.m_Pos;
++	// for the rider the square is drawn where their own screen shows the tee
++	if(m_Metro.m_Rider == SnappingClient && m_Metro.m_Dest >= 0)
++		Pos = PathPos(m_Metro.m_Travelled + METRO_SPEED * SnapLead(SnappingClient));
++	const float H = METRO_HALF;
++	SnapLine(SnappingClient, Pos + vec2(-H, -H), Pos + vec2(H, -H), LASERTYPE_RIFLE);
++	SnapLine(SnappingClient, Pos + vec2(H, -H), Pos + vec2(H, H), LASERTYPE_RIFLE);
++	SnapLine(SnappingClient, Pos + vec2(H, H), Pos + vec2(-H, H), LASERTYPE_RIFLE);
++	SnapLine(SnappingClient, Pos + vec2(-H, H), Pos + vec2(-H, -H), LASERTYPE_RIFLE);
++}
++
++// ---------------------------------------------------------------- helicopters
++
++bool CGameControllerMod::OnPad(vec2 Pos) const
++{
++	return Pos.x >= 148 * TILE && Pos.x < 168 * TILE && Pos.y >= 206 * TILE && Pos.y < 215 * TILE;
++}
++
++void CGameControllerMod::ComHeli(int ClientId)
++{
++	CCharacter *pChr = GameServer()->GetPlayerChar(ClientId);
++	if(!pChr || !m_Metro.m_Valid)
++		return;
++	if(m_aHelis[ClientId].m_Flying)
++	{
++		LeaveHeli(ClientId);
++		return;
++	}
++	if(!HasItem(ClientId, ITEM_HELI))
++	{
++		GameServer()->SendChatTarget(ClientId, "Вертолёта пока нет. Его продаёт механик на первой остановке метро: /buy 5.");
++		return;
++	}
++	if(!OnPad(pChr->m_Pos))
++	{
++		GameServer()->SendChatTarget(ClientId, "Вертолёт стоит на площадке: вторая остановка метро.");
++		return;
++	}
++	if(pChr->Team() != 0 || IsRiding(ClientId) || pChr->m_FreezeTime || pChr->Core()->m_DeepFrozen || !pChr->Core()->m_AttachedPlayers.empty())
++		return;
++	CHeli &Heli = m_aHelis[ClientId];
++	Heli = CHeli();
++	Heli.m_Flying = true;
++	Heli.m_Pos = PAD_POS;
++	pChr->ResetHook();
++	pChr->SetSolo(true);
++	pChr->SetRidePos(Heli.m_Pos, vec2(0, 0));
++	m_aClients[ClientId].m_PrevRawHook = true;
++	GameServer()->CreateSound(Heli.m_Pos, SOUND_PICKUP_NINJA);
++	GameServer()->SendChatTarget(ClientId, "A/D - в стороны, пробел - вверх, без пробела плавно вниз. /heli - выйти.");
++}
++
++void CGameControllerMod::ReleaseGrab(int ClientId)
++{
++	CHeli &Heli = m_aHelis[ClientId];
++	if(Heli.m_Grabbed < 0)
++		return;
++	Heli.m_Grabbed = -1;
++	Heli.m_GrabBlockTick = Server()->Tick() + Server()->TickSpeed();
++}
++
++void CGameControllerMod::LeaveHeli(int ClientId)
++{
++	CHeli &Heli = m_aHelis[ClientId];
++	if(!Heli.m_Flying)
++		return;
++	ReleaseGrab(ClientId);
++	Heli.m_Flying = false;
++	CCharacter *pChr = GameServer()->GetPlayerChar(ClientId);
++	if(!pChr)
++		return;
++	pChr->SetSolo(false);
++	// on the pad one steps down next to it, elsewhere one falls with the helicopter's speed
++	pChr->SetRidePos(Heli.m_Pos, Heli.m_Vel);
++}
++
++// called when this player dies or leaves
++void CGameControllerMod::ForgetRides(int ClientId)
++{
++	if(m_Metro.m_Rider == ClientId)
++	{
++		m_Metro.m_Rider = -1;
++		m_Metro.m_Arrived = false;
++	}
++	if(m_Metro.m_Caller == ClientId)
++		m_Metro.m_Caller = -1;
++	m_aHelis[ClientId] = CHeli();
++	for(int Id = 0; Id < MAX_CLIENTS; Id++)
++		if(m_aHelis[Id].m_Grabbed == ClientId)
++			ReleaseGrab(Id);
++}
++
++void CGameControllerMod::TickHelis()
++{
++	CCollision *pCollision = GameServer()->Collision();
++	const int Now = Server()->Tick();
++	for(int Id = 0; Id < MAX_CLIENTS; Id++)
++	{
++		CHeli &Heli = m_aHelis[Id];
++		if(!Heli.m_Flying)
++			continue;
++		CCharacter *pChr = GameServer()->GetPlayerChar(Id);
++		if(!pChr || pChr->m_FreezeTime || pChr->Core()->m_DeepFrozen)
++		{
++			ReleaseGrab(Id);
++			Heli.m_Flying = false;
++			if(pChr)
++				pChr->SetSolo(false);
++			continue;
++		}
++		CClient &Client = m_aClients[Id];
++		const float Max = HELI_SPEEDS[HeliSpeed(Id)];
++		const float Accel = Max / 16.0f;
++
++		if(Client.m_RawDirection)
++		{
++			Heli.m_Vel.x = std::clamp(Heli.m_Vel.x + Client.m_RawDirection * Accel, -Max, Max);
++			Heli.m_Facing = Client.m_RawDirection;
++		}
++		else
++			Heli.m_Vel.x *= 0.9f;
++		if(Client.m_RawJump)
++			Heli.m_Vel.y = std::max(Heli.m_Vel.y - Accel, -Max);
++		else
++			Heli.m_Vel.y = std::min(Heli.m_Vel.y + Accel * 0.6f, 2.0f);
++
++		// other helicopters away from the pad push back
++		const bool Docked = OnPad(Heli.m_Pos);
++		if(!Docked)
++		{
++			for(int Other = 0; Other < MAX_CLIENTS; Other++)
++			{
++				const CHeli &Second = m_aHelis[Other];
++				if(Other == Id || !Second.m_Flying || OnPad(Second.m_Pos))
++					continue;
++				const vec2 Apart = Heli.m_Pos - Second.m_Pos;
++				const float Distance = length(Apart);
++				if(Distance < 56.0f)
++					Heli.m_Vel += (Distance > 0.1f ? Apart / Distance : vec2(Id < Other ? -1.0f : 1.0f, 0.0f)) * ((56.0f - Distance) * 0.08f + 0.5f);
++			}
++		}
++
++		vec2 Pos = Heli.m_Pos;
++		vec2 Vel = Heli.m_Vel;
++		pCollision->MoveBox(&Pos, &Vel, HELI_SIZE, vec2(0.0f, 0.0f));
++		// the helicopter stays in the lower city
++		if(Pos.y < LOWER_CITY_TOP)
++		{
++			Pos.y = LOWER_CITY_TOP;
++			Vel.y = std::max(Vel.y, 0.0f);
++		}
++		Heli.m_Pos = Pos;
++		Heli.m_Vel = Vel;
++
++		// docked helicopters do not meet anything
++		pChr->SetSolo(OnPad(Heli.m_Pos));
++		pChr->SetRidePos(Heli.m_Pos, Heli.m_Vel);
++
++		// the claw
++		const bool Toggle = Client.m_RawHook && !Client.m_PrevRawHook;
++		Client.m_PrevRawHook = Client.m_RawHook;
++		const vec2 Claw = Heli.m_Pos + vec2(0.0f, CLAW_LENGTH);
++		if(Toggle && HasItem(Id, ITEM_CLAW))
++		{
++			if(Heli.m_Grabbed >= 0)
++				ReleaseGrab(Id);
++			else if(Now >= Heli.m_GrabBlockTick && !OnPad(Heli.m_Pos))
++			{
++				CCharacter *pBest = nullptr;
++				for(int Other = 0; Other < MAX_CLIENTS; Other++)
++				{
++					CCharacter *pTee = GameServer()->GetPlayerChar(Other);
++					if(!pTee || Other == Id || !IsHumanTee(Other) || IsRiding(Other) || pTee->Team() != 0 || pTee->Core()->m_Solo || InSpecial(pTee->m_Pos))
++						continue;
++					if(distance(pTee->m_Pos, Claw) < 64.0f && (!pBest || distance(pTee->m_Pos, Claw) < distance(pBest->m_Pos, Claw)))
++						pBest = pTee;
++				}
++				if(pBest)
++				{
++					Heli.m_Grabbed = pBest->GetPlayer()->GetCid();
++					Heli.m_GrabTick = Now;
++					pBest->ResetHook();
++					GameServer()->CreateSound(pBest->m_Pos, SOUND_HOOK_ATTACH_PLAYER);
++				}
++			}
++		}
++		if(Heli.m_Grabbed >= 0)
++		{
++			CCharacter *pTee = GameServer()->GetPlayerChar(Heli.m_Grabbed);
++			if(!pTee || Now - Heli.m_GrabTick > GRAB_SECONDS * Server()->TickSpeed() || pCollision->TestBox(Claw, CCharacterCore::PhysicalSizeVec2()))
++				ReleaseGrab(Id);
++			else
++			{
++				pTee->SetRidePos(Claw, Heli.m_Vel);
++				// dropping someone into freeze counts like a hook
++				m_aState[Heli.m_Grabbed].m_Hooker = Id;
++				m_aState[Heli.m_Grabbed].m_HookTick = Now;
++			}
++		}
++	}
++}
++
++void CGameControllerMod::TickRides()
++{
++	if(!m_Metro.m_Valid)
++		return;
++	TickMetro();
++	TickHelis();
++
++	// what the helicopter owner has, while standing in the pad house
++	if(Server()->Tick() % Server()->TickSpeed() != 0)
++		return;
++	for(int Id = 0; Id < MAX_CLIENTS; Id++)
++	{
++		CCharacter *pChr = GameServer()->GetPlayerChar(Id);
++		if(!pChr || !IsHumanTee(Id) || IsRiding(Id) || StopAt(pChr->m_Pos) != 2)
++			continue;
++		char aBuf[256];
++		if(HasItem(Id, ITEM_HELI))
++			str_format(aBuf, sizeof(aBuf), "Твой вертолёт: скорость %d/%d, захват: %s\n/heli на площадке - сесть", HeliSpeed(Id), MAX_HELI_SPEED, HasItem(Id, ITEM_CLAW) ? "есть" : "нет");
++		else
++			str_copy(aBuf, "Вертолётная площадка\nВертолёт продаёт механик этажом ниже");
++		GameServer()->SendBroadcast(aBuf, Id);
++	}
++}
++
++// static drawing, mirrored by the direction of flight
++void CGameControllerMod::DrawHeli(int SnappingClient, vec2 Pos, int Facing, bool Claw)
++{
++	const auto Line = [&](float x0, float y0, float x1, float y1, int Type) {
++		SnapLine(SnappingClient, Pos + vec2(x0 * Facing, y0), Pos + vec2(x1 * Facing, y1), Type);
++	};
++	Line(-40, -30, 40, -30, LASERTYPE_DOOR); // rotor
++	Line(0, -30, 0, -20, LASERTYPE_DOOR);
++	Line(-20, -20, 14, -20, LASERTYPE_RIFLE); // cabin
++	Line(14, -20, 28, 2, LASERTYPE_RIFLE);
++	Line(28, 2, 18, 18, LASERTYPE_RIFLE);
++	Line(18, 18, -20, 18, LASERTYPE_RIFLE);
++	Line(-20, 18, -20, -20, LASERTYPE_RIFLE);
++	Line(-20, 0, -48, -10, LASERTYPE_SHOTGUN); // tail
++	Line(-48, -22, -48, 2, LASERTYPE_SHOTGUN);
++	Line(-18, 24, 24, 24, LASERTYPE_DOOR); // skid
++	if(Claw)
++	{
++		Line(0, 24, -12, 34, LASERTYPE_SHOTGUN);
++		Line(0, 24, 12, 34, LASERTYPE_SHOTGUN);
++	}
++}
++
++void CGameControllerMod::SnapHelis(int SnappingClient)
++{
++	if(!m_Metro.m_Valid)
++		return;
++	for(int Id = 0; Id < MAX_CLIENTS; Id++)
++	{
++		const CHeli &Heli = m_aHelis[Id];
++		if(!Heli.m_Flying)
++			continue;
++		// on the pad everyone sees only their own helicopter
++		if(Id != SnappingClient && OnPad(Heli.m_Pos))
++			continue;
++		const vec2 Pos = Id == SnappingClient ? Heli.m_Pos + Heli.m_Vel * (float)SnapLead(SnappingClient) : Heli.m_Pos;
++		DrawHeli(SnappingClient, Pos, Heli.m_Facing, HasItem(Id, ITEM_CLAW) && Heli.m_Grabbed < 0);
++		if(Heli.m_Grabbed >= 0)
++		{
++			SnapLine(SnappingClient, Pos + vec2(0, 24), Pos + vec2(-16, CLAW_LENGTH), LASERTYPE_SHOTGUN);
++			SnapLine(SnappingClient, Pos + vec2(0, 24), Pos + vec2(16, CLAW_LENGTH), LASERTYPE_SHOTGUN);
++		}
++	}
++
++	if(!HasItem(SnappingClient, ITEM_HELI))
++		return;
++	// the parked one, only for its owner
++	if(!m_aHelis[SnappingClient].m_Flying)
++		DrawHeli(SnappingClient, PAD_POS, 1, HasItem(SnappingClient, ITEM_CLAW));
++
++	// the upgrade panel in the window of the pad house: three speed bars and the claw
++	const vec2 Panel = T(137, 209);
++	const int Level = HeliSpeed(SnappingClient);
++	for(int i = 0; i < MAX_HELI_SPEED; i++)
++	{
++		const float x = 20.0f + i * 22.0f;
++		const vec2 Bottom = Panel + vec2(x, 80.0f);
++		const vec2 Top = Panel + vec2(x, 80.0f - 22.0f * (i + 1));
++		if(i < Level)
++			SnapLine(SnappingClient, Bottom, Top, LASERTYPE_RIFLE);
++		else
++			SnapLine(SnappingClient, Bottom, Bottom, LASERTYPE_DOOR);
++	}
++	const vec2 Claw = Panel + vec2(130.0f, 30.0f);
++	if(HasItem(SnappingClient, ITEM_CLAW))
++	{
++		SnapLine(SnappingClient, Claw, Claw + vec2(0, 20), LASERTYPE_SHOTGUN);
++		SnapLine(SnappingClient, Claw + vec2(0, 20), Claw + vec2(-18, 44), LASERTYPE_SHOTGUN);
++		SnapLine(SnappingClient, Claw + vec2(0, 20), Claw + vec2(18, 44), LASERTYPE_SHOTGUN);
++	}
++	else
++		SnapLine(SnappingClient, Claw + vec2(0, 30), Claw + vec2(0, 30), LASERTYPE_DOOR);
++}
 diff --git a/src/game/server/gamemodes/block_shop.cpp b/src/game/server/gamemodes/block_shop.cpp
 new file mode 100644
-index 0000000..bf2e510
+index 0000000..75894a3
 --- /dev/null
 +++ b/src/game/server/gamemodes/block_shop.cpp
-@@ -0,0 +1,732 @@
+@@ -0,0 +1,977 @@
 +// Block mode: the shop, the things it sells and the two maps places they need.
 +#include "mod.h"
 +
@@ -861,9 +2459,11 @@ index 0000000..bf2e510
 +	// console commands outlive the controller, so they go through this pointer
 +	CGameControllerMod *gs_pBlock = nullptr;
 +
-+	const char *const gs_apItemNames[] = {"Портальная пушка", "Суперджетпак", "Телепорт", "Эффекты"};
-+	const char *const gs_apItemKeys[] = {"portal", "jet", "warp", "fx"};
-+	const int gs_aPrices[] = {10, 30, 50, 100};
++	const char *const gs_apItemNames[] = {"Портальная пушка", "Суперджетпак", "Телепорт", "Эффекты", "Вертолёт", "Скорость вертолёта", "Захват"};
++	const char *const gs_apItemKeys[] = {"portal", "jet", "warp", "fx", "heli", "speed", "claw"};
++	const int gs_aPrices[] = {30, 40, 70, 15, 60, 20, 50}; // speed: 20, 40, 60
++	constexpr int WARP_COOLDOWN = 10; // seconds
++	constexpr float WARP_RANGE = 20 * 32.0f;
 +
 +	constexpr float TILE = 32.0f;
 +	constexpr float PORTAL_RANGE = 1600.0f;
@@ -901,6 +2501,8 @@ index 0000000..bf2e510
 +		m_Arena.m_Max = vec2(370 * TILE, 57 * TILE);
 +		m_Arena.m_PlayerSpawn = TileCenter(304, 24);
 +		m_BotPos = TileCenter(349, 24);
++		InitRides();
++		InitZones();
 +		m_Arena.m_vPerches = {TileCenter(304, 24), TileCenter(325, 15), TileCenter(349, 24)};
 +	}
 +	if(g_Config.m_SvBlockBotX >= 0 && g_Config.m_SvBlockBotY >= 0)
@@ -936,7 +2538,8 @@ index 0000000..bf2e510
 +// bought powers work only in team 0 and never inside the arena: the fight there stays fair
 +bool CGameControllerMod::PowersAllowed(CCharacter *pChr)
 +{
-+	return IsHumanTee(pChr->GetPlayer()->GetCid()) && pChr->Team() == 0 && !InArena(pChr->m_Pos);
++	const int ClientId = pChr->GetPlayer()->GetCid();
++	return IsHumanTee(ClientId) && pChr->Team() == 0 && !InSpecial(pChr->m_Pos) && !IsRiding(ClientId);
 +}
 +
 +bool CGameControllerMod::PortalGunActive(CCharacter *pChr)
@@ -954,8 +2557,19 @@ index 0000000..bf2e510
 +
 +// ---------------------------------------------------------------- hooks into the game
 +
-+bool CGameControllerMod::OnFireWeapon(CCharacter *pChr, vec2 Direction)
++bool CGameControllerMod::OnFireWeapon(CCharacter *pChr, vec2 Direction, int &ReloadTicks)
 +{
++	const int ClientId = pChr->GetPlayer()->GetCid();
++	if(IsRiding(ClientId))
++	{
++		ReloadTicks = -1;
++		return true;
++	}
++	if(m_aClients[ClientId].m_Zone == ZONE_CTF)
++		return CtfFire(pChr, Direction, ReloadTicks);
++	// a hammer near a metro stop calls the cabin
++	if(m_Metro.m_Valid && pChr->GetActiveWeapon() == WEAPON_HAMMER && IsHumanTee(ClientId) && StopAt(pChr->m_Pos) >= 0)
++		MetroCall(pChr);
 +	if(!PortalGunActive(pChr))
 +		return false;
 +	PlacePortal(pChr, 0, pChr->LatestTarget());
@@ -965,8 +2579,21 @@ index 0000000..bf2e510
 +// while the portal gun is out, the right mouse button makes the second portal instead of a hook
 +void CGameControllerMod::FilterCoreInput(CCharacter *pChr, CNetObj_PlayerInput &Input)
 +{
-+	CClient &Client = m_aClients[pChr->GetPlayer()->GetCid()];
++	const int ClientId = pChr->GetPlayer()->GetCid();
++	CClient &Client = m_aClients[ClientId];
 +	const bool Hook = Input.m_Hook != 0;
++	Client.m_RawDirection = Input.m_Direction;
++	Client.m_RawJump = Input.m_Jump != 0;
++	Client.m_RawHook = Hook;
++	if(IsRiding(ClientId))
++	{
++		// the keys drive the metro menu or the helicopter, not the tee
++		Input.m_Direction = 0;
++		Input.m_Jump = 0;
++		Input.m_Hook = 0;
++		Client.m_PrevHook = Hook;
++		return;
++	}
 +	if(PortalGunActive(pChr))
 +	{
 +		if(Hook && !Client.m_PrevHook && !pChr->m_FreezeTime && !pChr->Core()->m_DeepFrozen)
@@ -988,6 +2615,20 @@ index 0000000..bf2e510
 +	{
 +		Params.m_HookLength = 0.0f;
 +		Params.m_HookFireSpeed = 0.0f;
++	}
++	// carried: the client must only continue the movement the server sends
++	if(IsRiding(ClientId))
++	{
++		Params.m_Gravity = 0.0f;
++		Params.m_GroundJumpImpulse = 0.0f;
++		Params.m_AirJumpImpulse = 0.0f;
++		Params.m_AirFriction = 1.0f;
++		Params.m_AirControlAccel = 0.0f;
++		Params.m_GroundControlAccel = 0.0f;
++		Params.m_GroundFriction = 1.0f;
++		Params.m_HookLength = 0.0f;
++		Params.m_HookFireSpeed = 0.0f;
++		Params.m_PlayerCollision = 0.0f;
 +	}
 +}
 +
@@ -1041,7 +2682,7 @@ index 0000000..bf2e510
 +	}
 +
 +	const vec2 Exit = Portal.m_Pos + Portal.m_Normal * 22.0f;
-+	if(InArena(Portal.m_Pos) || pCollision->TestBox(Exit, CCharacterCore::PhysicalSizeVec2()))
++	if(InSpecial(Portal.m_Pos) || pCollision->TestBox(Exit, CCharacterCore::PhysicalSizeVec2()))
 +	{
 +		GameServer()->CreateSound(Start, SOUND_WEAPON_NOAMMO, CClientMask().set(ClientId));
 +		return;
@@ -1061,7 +2702,7 @@ index 0000000..bf2e510
 +	for(int Id = 0; Id < MAX_CLIENTS; Id++)
 +	{
 +		CCharacter *pChr = GameServer()->GetPlayerChar(Id);
-+		if(!pChr || !IsHumanTee(Id) || pChr->Team() != 0 || InArena(pChr->m_Pos))
++		if(!pChr || !IsHumanTee(Id) || pChr->Team() != 0 || InSpecial(pChr->m_Pos) || IsRiding(Id))
 +			continue;
 +
 +		const CPortal *pFrom = nullptr;
@@ -1135,7 +2776,7 @@ index 0000000..bf2e510
 +			Client.m_GaveJet = false;
 +		}
 +
-+		const int TuneKey = (Jet ? 1 : 0) | (Gun ? 2 : 0);
++		const int TuneKey = (Jet ? 1 : 0) | (Gun ? 2 : 0) | (IsRiding(Id) ? 4 : 0);
 +		if(TuneKey != Client.m_TuneKey)
 +		{
 +			Client.m_TuneKey = TuneKey;
@@ -1168,7 +2809,7 @@ index 0000000..bf2e510
 +	for(int Id = 0; Id < MAX_CLIENTS; Id++)
 +	{
 +		CCharacter *pChr = GameServer()->GetPlayerChar(Id);
-+		if(!pChr || !IsHumanTee(Id))
++		if(!pChr || !IsHumanTee(Id) || m_Metro.m_Rider == Id)
 +			continue;
 +		CClient &Client = m_aClients[Id];
 +		const float Distance = distance(pChr->m_Pos, m_SellerPos);
@@ -1201,13 +2842,10 @@ index 0000000..bf2e510
 +		{
 +			char aBuf[512];
 +			str_format(aBuf, sizeof(aBuf), "~ Лавка ~   киллы: %d", Balance(Id));
-+			for(int i = 0; i < NUM_ITEMS; i++)
++			for(int i = 0; i < NUM_BASIC_ITEMS; i++)
 +			{
-+				char aLine[96];
-+				if(HasItem(Id, 1 << i))
-+					str_format(aLine, sizeof(aLine), "\n%d. %s: куплено", i + 1, gs_apItemNames[i]);
-+				else
-+					str_format(aLine, sizeof(aLine), "\n%d. %s: %d  (/buy %d)", i + 1, gs_apItemNames[i], gs_aPrices[i], i + 1);
++				char aLine[128];
++				ItemLine(Id, i, aLine, sizeof(aLine));
 +				str_append(aBuf, aLine);
 +			}
 +			GameServer()->SendBroadcast(aBuf, Id);
@@ -1229,6 +2867,167 @@ index 0000000..bf2e510
 +	TickPowers();
 +	TickPortals();
 +	TickSeller();
++	TickNpcs();
++}
++
++// ---------------------------------------------------------------- advanced seller and barman
++
++bool CGameControllerMod::InShopHouse(vec2 Pos) const
++{
++	return m_Metro.m_Valid && Pos.x > 133 * TILE && Pos.x < 154 * TILE && Pos.y > 249 * TILE && Pos.y < 264 * TILE;
++}
++
++bool CGameControllerMod::InTavern(vec2 Pos) const
++{
++	return m_Metro.m_Valid && Pos.x > 212 * TILE && Pos.x < 243 * TILE && Pos.y > 160 * TILE && Pos.y < 166 * TILE;
++}
++
++void CGameControllerMod::Say(int BotId, int ClientId, const char *pText)
++{
++	if(BotId < 0)
++		return;
++	CNetMsg_Sv_Chat Msg;
++	Msg.m_Team = 0;
++	Msg.m_ClientId = BotId;
++	Msg.m_pMessage = pText;
++	Server()->SendPackMsg(&Msg, MSGFLAG_VITAL, ClientId);
++}
++
++int CGameControllerMod::HeliSpeed(int ClientId)
++{
++	const auto It = m_Profiles.find(Server()->ClientName(ClientId));
++	return It == m_Profiles.end() ? 0 : (It->second.m_Items & HELI_SPEED_MASK) >> HELI_SPEED_SHIFT;
++}
++
++bool CGameControllerMod::ItemOwned(int ClientId, int Index)
++{
++	if(1 << Index == ITEM_HELI)
++		return HasItem(ClientId, ITEM_HELI);
++	if(Index == 5)
++		return HeliSpeed(ClientId) >= MAX_HELI_SPEED;
++	if(Index == 6)
++		return HasItem(ClientId, ITEM_CLAW);
++	return HasItem(ClientId, 1 << Index);
++}
++
++int CGameControllerMod::ItemPrice(int ClientId, int Index)
++{
++	return Index == 5 ? gs_aPrices[Index] * (HeliSpeed(ClientId) + 1) : gs_aPrices[Index];
++}
++
++void CGameControllerMod::ItemLine(int ClientId, int Index, char *pBuf, int Size)
++{
++	if(ItemOwned(ClientId, Index))
++		str_format(pBuf, Size, "\n%d. %s: куплено", Index + 1, gs_apItemNames[Index]);
++	else if(Index == 5)
++		str_format(pBuf, Size, "\n6. %s %d/%d: %d  (/buy 6)", gs_apItemNames[Index], HeliSpeed(ClientId) + 1, MAX_HELI_SPEED, ItemPrice(ClientId, Index));
++	else
++		str_format(pBuf, Size, "\n%d. %s: %d  (/buy %d)", Index + 1, gs_apItemNames[Index], ItemPrice(ClientId, Index), Index + 1);
++}
++
++void CGameControllerMod::TickNpcs()
++{
++	if(!m_Metro.m_Valid)
++		return;
++	const vec2 DealerPos = TileCenter(157, 257);
++	const vec2 BarmanPos = TileCenter(248, 164);
++	const auto Keep = [&](int BotId, vec2 Home, vec2 Look) {
++		CCharacter *pBot = BotId >= 0 ? GameServer()->GetPlayerChar(BotId) : nullptr;
++		if(!pBot)
++			return;
++		if(distance(pBot->m_Pos, Home) > 24.0f)
++		{
++			GameServer()->Teleport(pBot, Home);
++			pBot->ResetVelocity();
++		}
++		CNetObj_PlayerInput Input = {};
++		Input.m_PlayerFlags = PLAYERFLAG_PLAYING;
++		Input.m_TargetX = (int)Look.x;
++		Input.m_TargetY = (int)Look.y;
++		SendBotInput(BotId, Input);
++	};
++	Keep(m_DealerId, DealerPos, vec2(-100, 0));
++	Keep(m_BarmanId, BarmanPos, vec2(-100, 0));
++
++	for(int Id = 0; Id < MAX_CLIENTS; Id++)
++	{
++		CCharacter *pChr = GameServer()->GetPlayerChar(Id);
++		if(!pChr || !IsHumanTee(Id))
++			continue;
++		CClient &Client = m_aClients[Id];
++		const bool Second = Server()->Tick() % Server()->TickSpeed() == 0;
++
++		const bool Shop = InShopHouse(pChr->m_Pos);
++		if(Shop && !Client.m_InShop && Server()->Tick() - Client.m_ShopTick > 20 * Server()->TickSpeed())
++		{
++			Client.m_ShopTick = Server()->Tick();
++			Say(m_DealerId, Id, "Присаживайся. Весь товар снизу, а ещё у меня есть вертолёты. Площадка этажом выше, садись в метро.");
++			GameServer()->SendEmoticon(m_DealerId, EMOTICON_EYES, -1);
++		}
++		Client.m_InShop = Shop;
++		if(Shop && Second && m_Metro.m_Rider != Id)
++		{
++			char aBuf[900];
++			str_format(aBuf, sizeof(aBuf), "~ Техника и всякое ~   киллы: %d", Balance(Id));
++			for(int i = 0; i < NUM_ITEMS; i++)
++			{
++				char aLine[128];
++				ItemLine(Id, i, aLine, sizeof(aLine));
++				str_append(aBuf, aLine);
++			}
++			GameServer()->SendBroadcast(aBuf, Id);
++		}
++
++		const bool Tavern = InTavern(pChr->m_Pos);
++		if(Tavern && !Client.m_InTavern && Server()->Tick() - Client.m_BarTick > 20 * Server()->TickSpeed())
++		{
++			Client.m_BarTick = Server()->Tick();
++			static const char *const s_apHello[] = {
++				"Заходи, заходи! В Beer никого не блокают. Почти.",
++				"Долго ехал? Садись. Напиши /beer, налью.",
++				"Свежее! Только с вертолётом за стойку не заезжать."};
++			Say(m_BarmanId, Id, s_apHello[(Server()->Tick() / 7 + Id) % 3]);
++			Say(m_BarmanId, Id, "/beer - кружка за счёт заведения.");
++			GameServer()->SendEmoticon(m_BarmanId, EMOTICON_MUSIC, -1);
++		}
++		Client.m_InTavern = Tavern;
++	}
++}
++
++void CGameControllerMod::ComBeer(int ClientId)
++{
++	CCharacter *pChr = GameServer()->GetPlayerChar(ClientId);
++	if(!pChr || !InTavern(pChr->m_Pos))
++	{
++		GameServer()->SendChatTarget(ClientId, "Пиво наливают только в закусочной Beer.");
++		return;
++	}
++	CClient &Client = m_aClients[ClientId];
++	if(Client.m_MugTick > Server()->Tick())
++		return;
++	Client.m_MugTick = Server()->Tick() + 30 * Server()->TickSpeed();
++	pChr->SetEmote(EMOTE_HAPPY, Client.m_MugTick);
++	GameServer()->SendEmoticon(ClientId, EMOTICON_HEARTS, -1);
++	GameServer()->CreateSound(pChr->m_Pos, SOUND_PICKUP_HEALTH);
++	Say(m_BarmanId, ClientId, "Держи. За то, чтобы тебя никто не затащил во фриз!");
++}
++
++// a mug of door lasers beside the head
++void CGameControllerMod::SnapMugs(int SnappingClient)
++{
++	for(int Id = 0; Id < MAX_CLIENTS; Id++)
++	{
++		CCharacter *pChr = GameServer()->GetPlayerChar(Id);
++		if(!pChr || m_aClients[Id].m_MugTick <= Server()->Tick() || !pChr->CanSnapCharacter(SnappingClient))
++			continue;
++		const vec2 P = pChr->m_Pos + vec2(20, -30);
++		SnapLine(SnappingClient, P, P + vec2(0, 18), LASERTYPE_SHOTGUN);
++		SnapLine(SnappingClient, P + vec2(12, 0), P + vec2(12, 18), LASERTYPE_SHOTGUN);
++		SnapLine(SnappingClient, P + vec2(0, 18), P + vec2(12, 18), LASERTYPE_SHOTGUN);
++		SnapLine(SnappingClient, P + vec2(-1, -2), P + vec2(13, -2), LASERTYPE_FREEZE);
++		SnapLine(SnappingClient, P + vec2(12, 4), P + vec2(18, 9), LASERTYPE_DOOR);
++		SnapLine(SnappingClient, P + vec2(18, 9), P + vec2(12, 14), LASERTYPE_DOOR);
++	}
 +}
 +
 +// ---------------------------------------------------------------- drawing
@@ -1251,6 +3050,11 @@ index 0000000..bf2e510
 +	m_SnapIndex = 0;
 +	SnapPortals(SnappingClient);
 +	SnapFx(SnappingClient);
++	SnapMugs(SnappingClient);
++	SnapMetro(SnappingClient);
++	SnapHelis(SnappingClient);
++	SnapCtf(SnappingClient);
++	SnapClock(SnappingClient);
 +}
 +
 +void CGameControllerMod::SnapPortals(int SnappingClient)
@@ -1360,6 +3164,12 @@ index 0000000..bf2e510
 +	BLOCK_COMMAND("buy", "r[item]", "Buy an item near the seller", ComBuy(Id, pResult->GetString(0)));
 +	BLOCK_COMMAND("portal", "", "Switch the pistol between portal gun and normal gun", ComPortal(Id));
 +	BLOCK_COMMAND("warp", "", "Teleport to where you aim (bind r \"say /warp\")", ComWarp(Id));
++	BLOCK_COMMAND("metro", "", "Call the flying metro at a stop, or get in", ComMetro(Id));
++	BLOCK_COMMAND("heli", "", "Get into your helicopter on the pad, or out of it", ComHeli(Id));
++	BLOCK_COMMAND("beer", "", "A mug in the Beer tavern", ComBeer(Id));
++	BLOCK_COMMAND("ctf", "", "Go to the CTF arena", ComCtf(Id));
++	BLOCK_COMMAND("ninjablock", "", "Go to the ninja arena", ComNinja(Id));
++	BLOCK_COMMAND("ready", "", "Ready for the CTF match", ComReady(Id));
 +	BLOCK_COMMAND("arena", "", "Go to the arena to fight the bot", ComArena(Id));
 +	BLOCK_COMMAND("leave", "", "Leave the arena", ComLeave(Id));
 +	BLOCK_COMMAND("fx", "?i[number]", "Visual effect: 0 off, 1 wings, 2 orbit, 3 trail", ComFx(Id, pResult->NumArguments() ? pResult->GetInteger(0) : -1));
@@ -1379,11 +3189,11 @@ index 0000000..bf2e510
 +void CGameControllerMod::ComShop(int ClientId)
 +{
 +	char aBuf[256];
-+	str_format(aBuf, sizeof(aBuf), "Лавка. Твои киллы: %d. Покупать рядом с продавцом (домик внизу).", Balance(ClientId));
++	str_format(aBuf, sizeof(aBuf), "Лавка. Твои киллы: %d. 1-4 у любого продавца, 5-7 только у продвинутого (дом на первой остановке метро).", Balance(ClientId));
 +	GameServer()->SendChatTarget(ClientId, aBuf);
 +	for(int i = 0; i < NUM_ITEMS; i++)
 +	{
-+		str_format(aBuf, sizeof(aBuf), "/buy %d  %s: %d%s", i + 1, gs_apItemNames[i], gs_aPrices[i], HasItem(ClientId, 1 << i) ? " (куплено)" : "");
++		str_format(aBuf, sizeof(aBuf), "/buy %d  %s: %d%s", i + 1, gs_apItemNames[i], ItemPrice(ClientId, i), ItemOwned(ClientId, i) ? " (куплено)" : "");
 +		GameServer()->SendChatTarget(ClientId, aBuf);
 +	}
 +}
@@ -1400,39 +3210,59 @@ index 0000000..bf2e510
 +		GameServer()->SendChatTarget(ClientId, "Такого товара нет. Смотри /shop.");
 +		return;
 +	}
-+	if(!pChr || (m_SellerId >= 0 && distance(pChr->m_Pos, m_SellerPos) > 8 * TILE))
++	const bool AtDealer = pChr && InShopHouse(pChr->m_Pos);
++	const bool AtSeller = pChr && (m_SellerId < 0 || distance(pChr->m_Pos, m_SellerPos) <= 8 * TILE);
++	if(Item >= NUM_BASIC_ITEMS && !AtDealer)
 +	{
-+		GameServer()->SendChatTarget(ClientId, "Подойди к продавцу: домик внизу карты.");
++		GameServer()->SendChatTarget(ClientId, "Это продаёт только продвинутый продавец: дом на первой остановке метро.");
 +		return;
 +	}
-+	if(HasItem(ClientId, 1 << Item))
++	if(!AtDealer && !AtSeller)
++	{
++		GameServer()->SendChatTarget(ClientId, "Подойди к продавцу: домик внизу карты или дом на первой остановке метро.");
++		return;
++	}
++	if(Item > 4 && !HasItem(ClientId, ITEM_HELI))
++	{
++		GameServer()->SendChatTarget(ClientId, "Сначала купи вертолёт: /buy 5.");
++		return;
++	}
++	if(ItemOwned(ClientId, Item))
 +	{
 +		GameServer()->SendChatTarget(ClientId, "Это у тебя уже есть.");
 +		return;
 +	}
 +	char aBuf[256];
-+	if(Balance(ClientId) < gs_aPrices[Item])
++	const int Price = ItemPrice(ClientId, Item);
++	if(Balance(ClientId) < Price)
 +	{
-+		str_format(aBuf, sizeof(aBuf), "Не хватает киллов: нужно %d, у тебя %d.", gs_aPrices[Item], Balance(ClientId));
++		str_format(aBuf, sizeof(aBuf), "Не хватает киллов: нужно %d, у тебя %d.", Price, Balance(ClientId));
 +		GameServer()->SendChatTarget(ClientId, aBuf);
 +		return;
 +	}
 +
 +	CProfile &Profile = m_Profiles[Server()->ClientName(ClientId)];
-+	Profile.m_Spent += gs_aPrices[Item];
-+	Profile.m_Items |= 1 << Item;
++	Profile.m_Spent += Price;
++	if(Item == 5)
++		Profile.m_Items += 1 << HELI_SPEED_SHIFT;
++	else
++		Profile.m_Items |= Item == 6 ? (int)ITEM_CLAW : 1 << Item;
 +	SaveProfiles();
 +
 +	static const char *const s_apHow[] = {
 +		"Возьми пистолет: левая кнопка - синий портал, правая - оранжевый. /portal вернёт обычный пистолет.",
 +		"Возьми пистолет и зажми огонь. С порталами сначала переключись: /portal.",
 +		"Наведись и напиши /warp. Удобнее: в консоли F1 введи  bind r \"say /warp\"",
-+		"Выбирай: /fx 1 крылья, /fx 2 огни, /fx 3 шлейф, /fx 0 выключить."};
++		"Выбирай: /fx 1 крылья, /fx 2 огни, /fx 3 шлейф, /fx 0 выключить.",
++		"Садись в метро и езжай на площадку. Там /heli.",
++		"Вертолёт стал быстрее.",
++		"В полёте правая кнопка мыши хватает и отпускает колобка под тобой."};
 +	str_format(aBuf, sizeof(aBuf), "Куплено: %s! %s", gs_apItemNames[Item], s_apHow[Item]);
 +	GameServer()->SendChatTarget(ClientId, aBuf);
 +	GameServer()->CreateSound(pChr->m_Pos, SOUND_PICKUP_GRENADE);
 +	GameServer()->CreatePlayerSpawn(pChr->m_Pos);
-+	pChr->GiveWeapon(WEAPON_GUN);
++	if(Item < NUM_BASIC_ITEMS)
++		pChr->GiveWeapon(WEAPON_GUN);
 +}
 +
 +void CGameControllerMod::ComPortal(int ClientId)
@@ -1458,8 +3288,16 @@ index 0000000..bf2e510
 +		GameServer()->SendChatTarget(ClientId, "Сначала купи телепорт: /shop.");
 +		return;
 +	}
-+	if(!pChr || !PowersAllowed(pChr) || pPlayer->IsPaused() || Server()->Tick() - m_aClients[ClientId].m_WarpTick < Server()->TickSpeed() / 2)
++	if(!pChr || !PowersAllowed(pChr) || pPlayer->IsPaused())
 +		return;
++	const int Wait = m_aClients[ClientId].m_WarpTick + WARP_COOLDOWN * Server()->TickSpeed() - Server()->Tick();
++	if(Wait > 0)
++	{
++		char aBuf[64];
++		str_format(aBuf, sizeof(aBuf), "Телепорт перезаряжается: %d с.", Wait / Server()->TickSpeed() + 1);
++		GameServer()->SendBroadcast(aBuf, ClientId);
++		return;
++	}
 +	// no escaping a block
 +	if(pChr->m_FreezeTime || pChr->Core()->m_DeepFrozen || !pChr->Core()->m_AttachedPlayers.empty())
 +	{
@@ -1467,9 +3305,12 @@ index 0000000..bf2e510
 +		return;
 +	}
 +	const vec2 Target = vec2(pChr->Core()->m_Input.m_TargetX, pChr->Core()->m_Input.m_TargetY);
-+	const vec2 Pos = pPlayer->m_CameraInfo.ConvertTargetToWorld(pChr->m_Pos, Target);
++	vec2 Pos = pPlayer->m_CameraInfo.ConvertTargetToWorld(pChr->m_Pos, Target);
++	// farther than the range: as far as it reaches
++	if(distance(pChr->m_Pos, Pos) > WARP_RANGE)
++		Pos = pChr->m_Pos + normalize(Pos - pChr->m_Pos) * WARP_RANGE;
 +	CCollision *pCollision = GameServer()->Collision();
-+	if(InArena(Pos) || Pos.x < 0 || Pos.y < 0 || Pos.x >= pCollision->GetWidth() * TILE || Pos.y >= pCollision->GetHeight() * TILE || pCollision->TestBox(Pos, CCharacterCore::PhysicalSizeVec2()))
++	if(InSpecial(Pos) || Pos.x < 0 || Pos.y < 0 || Pos.x >= pCollision->GetWidth() * TILE || Pos.y >= pCollision->GetHeight() * TILE || pCollision->TestBox(Pos, CCharacterCore::PhysicalSizeVec2()))
 +	{
 +		GameServer()->CreateSound(pChr->m_Pos, SOUND_WEAPON_NOAMMO, CClientMask().set(ClientId));
 +		return;
@@ -1485,14 +3326,14 @@ index 0000000..bf2e510
 +void CGameControllerMod::ComArena(int ClientId)
 +{
 +	CCharacter *pChr = GameServer()->GetPlayerChar(ClientId);
-+	if(!m_Arena.m_Valid || !pChr || InArena(pChr->m_Pos))
++	if(!m_Arena.m_Valid || !pChr || InArena(pChr->m_Pos) || IsRiding(ClientId) || (m_aClients[ClientId].m_Zone != ZONE_NONE && m_aClients[ClientId].m_Zone != ZONE_ARENA))
 +		return;
 +	if(pChr->Team() != 0 || pChr->m_FreezeTime || pChr->Core()->m_DeepFrozen || !pChr->Core()->m_AttachedPlayers.empty())
 +	{
 +		GameServer()->SendChatTarget(ClientId, "На арену можно из нулевой команды, не во фризе и не на чужом хуке.");
 +		return;
 +	}
-+	m_aClients[ClientId].m_InArena = true;
++	m_aClients[ClientId].m_Zone = ZONE_ARENA;
 +	for(CPortal &Portal : m_aClients[ClientId].m_aPortal)
 +		Portal.m_Set = false;
 +	pChr->ResetHook();
@@ -1504,14 +3345,16 @@ index 0000000..bf2e510
 +void CGameControllerMod::ComLeave(int ClientId)
 +{
 +	CCharacter *pChr = GameServer()->GetPlayerChar(ClientId);
-+	if(!m_aClients[ClientId].m_InArena || !pChr)
++	const int Zone = m_aClients[ClientId].m_Zone;
++	if(Zone == ZONE_NONE || !pChr)
 +		return;
-+	if(pChr->m_FreezeTime || pChr->Core()->m_DeepFrozen || !pChr->Core()->m_AttachedPlayers.empty())
++	if(Zone != ZONE_CTF && (pChr->m_FreezeTime || pChr->Core()->m_DeepFrozen || !pChr->Core()->m_AttachedPlayers.empty()))
 +	{
 +		GameServer()->SendChatTarget(ClientId, "Из фриза и с чужого хука не уйти. /kill - начать заново.");
 +		return;
 +	}
-+	m_aClients[ClientId].m_InArena = false;
++	CtfForget(ClientId);
++	m_aClients[ClientId].m_Zone = ZONE_NONE;
 +	m_aState[ClientId] = CBlockState();
 +	pChr->Die(ClientId, WEAPON_SELF);
 +}
@@ -1566,7 +3409,7 @@ index 0000000..bf2e510
 +	io_close(File);
 +}
 diff --git a/src/game/server/gamemodes/mod.cpp b/src/game/server/gamemodes/mod.cpp
-index 066eb46..c2260f4 100644
+index 066eb46..54c8666 100644
 --- a/src/game/server/gamemodes/mod.cpp
 +++ b/src/game/server/gamemodes/mod.cpp
 @@ -20,9 +20,18 @@ CGameControllerMod::CGameControllerMod(class CGameContext *pGameServer) :
@@ -1589,18 +3432,30 @@ index 066eb46..c2260f4 100644
  
  void CGameControllerMod::Tick()
  {
-@@ -62,6 +71,10 @@ void CGameControllerMod::Tick()
+@@ -62,6 +71,13 @@ void CGameControllerMod::Tick()
  		}
  		State.m_Frozen = Frozen;
  	}
 +
 +	ManageBots();
 +	TickBots();
++	TickRides();
++	TickCtf();
++	TickNinja();
 +	TickShop();
  }
  
  int CGameControllerMod::OnCharacterDeath(CCharacter *pVictim, CPlayer *pKiller, int Weapon)
-@@ -77,8 +90,23 @@ int CGameControllerMod::OnCharacterDeath(CCharacter *pVictim, CPlayer *pKiller,
+@@ -70,6 +86,8 @@ int CGameControllerMod::OnCharacterDeath(CCharacter *pVictim, CPlayer *pKiller,
+ 	// any way of leaving while frozen counts, including spectating or quitting
+ 	const int Killer = m_aState[Victim].m_Killer;
+ 	m_aState[Victim] = CBlockState();
++	CtfDropFlag(Victim);
++	ForgetRides(Victim);
+ 	if(Killer >= 0)
+ 		GivePoint(Killer, Victim);
+ 	return CGameControllerDDNet::OnCharacterDeath(pVictim, pKiller, Weapon);
+@@ -77,8 +95,27 @@ int CGameControllerMod::OnCharacterDeath(CCharacter *pVictim, CPlayer *pKiller,
  
  void CGameControllerMod::OnCharacterSpawn(CCharacter *pChr)
  {
@@ -1620,16 +3475,33 @@ index 066eb46..c2260f4 100644
 +	}
 +	else if(ClientId == m_BotId)
 +		GameServer()->Teleport(pChr, m_BotPos);
-+	else if(m_aClients[ClientId].m_InArena && m_Arena.m_Valid)
++	else if(ClientId == m_DealerId || ClientId == m_BarmanId)
++		pChr->SetSolo(true); // TickNpcs seats them
++	else if(m_aClients[ClientId].m_Zone == ZONE_ARENA && m_Arena.m_Valid)
 +		GameServer()->Teleport(pChr, m_Arena.m_PlayerSpawn);
++	else if(m_aClients[ClientId].m_Zone == ZONE_CTF)
++		CtfSpawn(pChr);
  }
  
  void CGameControllerMod::OnPlayerDisconnect(CPlayer *pPlayer, const char *pReason)
-@@ -99,6 +127,11 @@ void CGameControllerMod::OnReset()
+@@ -93,12 +130,24 @@ void CGameControllerMod::OnReset()
+ {
+ 	for(CBlockState &State : m_aState)
+ 		State = CBlockState();
++	m_PickupTaken.clear();
+ 	CGameControllerDDNet::OnReset();
+ }
+ 
  // the client id can be reused by another player
  void CGameControllerMod::Forget(int ClientId)
  {
++	ForgetRides(ClientId);
++	CtfForget(ClientId);
 +	m_aClients[ClientId] = CClient();
++	if(ClientId == m_DealerId)
++		m_DealerId = -1;
++	if(ClientId == m_BarmanId)
++		m_BarmanId = -1;
 +	if(ClientId == m_SellerId)
 +		m_SellerId = -1;
 +	if(ClientId == m_BotId)
@@ -1637,7 +3509,7 @@ index 066eb46..c2260f4 100644
  	m_aState[ClientId] = CBlockState();
  	for(CBlockState &State : m_aState)
  	{
-@@ -148,6 +181,8 @@ void CGameControllerMod::SavePoints()
+@@ -148,6 +197,8 @@ void CGameControllerMod::SavePoints()
  		return;
  	for(const auto &[Name, Points] : m_Points)
  	{
@@ -1647,10 +3519,10 @@ index 066eb46..c2260f4 100644
  		str_format(aBuf, sizeof(aBuf), "%d %s", Points, Name.c_str());
  		io_write(File, aBuf, str_length(aBuf));
 diff --git a/src/game/server/gamemodes/mod.h b/src/game/server/gamemodes/mod.h
-index e26852b..c66aa5c 100644
+index e26852b..534a1a8 100644
 --- a/src/game/server/gamemodes/mod.h
 +++ b/src/game/server/gamemodes/mod.h
-@@ -3,18 +3,30 @@
+@@ -3,18 +3,37 @@
  
  #include "ddnet.h"
  
@@ -1673,7 +3545,14 @@ index e26852b..c66aa5c 100644
  	~CGameControllerMod() override;
  
 +	void Snap(int SnappingClient) override;
-+	bool OnFireWeapon(class CCharacter *pChr, vec2 Direction) override;
++	bool OnFireWeapon(class CCharacter *pChr, vec2 Direction, int &ReloadTicks) override;
++	bool CanSpawn(int Team, vec2 *pOutPos, int ClientId) override;
++	bool OnPickupTick(class CPickup *pPickup) override;
++	bool IsPickupHidden(class CPickup *pPickup, int SnappingClient) override;
++	void OnTakeDamage(class CCharacter *pChr, int From, int Weapon) override;
++	void SetArmorProgress(class CCharacter *pChr, int Progress) override;
++	void ModifyGameInfo(int SnappingClient, CNetObj_GameInfo &GameInfo, CNetObj_GameInfoEx &GameInfoEx) override;
++	int SnapPlayerTeam(int SnappingClient, class CPlayer *pPlayer, int Team) override;
 +	void FilterCoreInput(class CCharacter *pChr, CNetObj_PlayerInput &Input) override;
 +	void ModifyTuning(int ClientId, class CTuningParams &Params) override;
 +	float ModifyJetpackStrength(class CCharacter *pChr, float Strength) override;
@@ -1681,7 +3560,7 @@ index e26852b..c66aa5c 100644
  	void Tick() override;
  	void OnReset() override;
  	int OnCharacterDeath(class CCharacter *pVictim, class CPlayer *pKiller, int Weapon) override;
-@@ -39,6 +51,128 @@ private:
+@@ -39,6 +58,287 @@ private:
  	// by nickname, so points survive reconnects, map changes and restarts
  	std::map<std::string, int> m_Points;
  
@@ -1692,8 +3571,16 @@ index e26852b..c66aa5c 100644
 +		ITEM_JET = 1 << 1,
 +		ITEM_WARP = 1 << 2,
 +		ITEM_FX = 1 << 3,
++		// only the advanced seller has these
++		ITEM_HELI = 1 << 4,
++		ITEM_CLAW = 1 << 5,
++		// two more bits: speed level of the helicopter, 0 to 3
++		HELI_SPEED_SHIFT = 6,
++		HELI_SPEED_MASK = 3 << 6,
 +	};
-+	static constexpr int NUM_ITEMS = 4;
++	static constexpr int NUM_ITEMS = 7;
++	static constexpr int NUM_BASIC_ITEMS = 4; // also sold by the first seller
++	static constexpr int MAX_HELI_SPEED = 3;
 +	static constexpr int NUM_FX = 4; // off, wings, orbit, trail
 +	static constexpr int TRAIL_LENGTH = 12;
 +	static constexpr int NUM_SNAP_IDS = 2048;
@@ -1723,10 +3610,26 @@ index e26852b..c66aa5c 100644
 +		int m_ShotTick = -1000;
 +		int m_ShotPortal = 0;
 +		vec2 m_ShotFrom;
-+		bool m_InArena = false;
++		int m_Zone = 0; // ZONE_*
++		bool m_Ready = false; // CTF
++		int m_Ammo = 0;
++		int m_LastShotTick = 0;
++		bool m_RawJump = false;
++		bool m_RawHook = false;
++		int m_RawDirection = 0;
++		bool m_PrevRawJump = false;
++		bool m_PrevRawHook = false;
++		int m_PrevRawDirection = 0;
++		int m_MetroBlockTick = 0; // may not get in before this
++		bool m_LeftCabin = true; // stepped out of the cabin since the last ride
++		int m_MugTick = 0; // drinks until this tick
++		bool m_InTavern = false;
++		int m_BarTick = -100000;
++		bool m_InShop = false;
++		int m_ShopTick = -100000;
 +		bool m_GaveJet = false;
 +		int m_TuneKey = 0;
-+		int m_WarpTick = -1000;
++		int m_WarpTick = -100000;
 +		bool m_NearSeller = false;
 +		int m_GreetTick = -100000;
 +		vec2 m_aTrail[TRAIL_LENGTH];
@@ -1737,6 +3640,8 @@ index e26852b..c66aa5c 100644
 +	int m_SnapIndex = 0;
 +
 +	int m_SellerId = -1;
++	int m_DealerId = -1; // advanced seller
++	int m_BarmanId = -1;
 +	int m_BotId = -1;
 +	int m_BotsRetryTick = 0;
 +
@@ -1766,6 +3671,139 @@ index e26852b..c66aa5c 100644
 +	void ComArena(int ClientId);
 +	void ComLeave(int ClientId);
 +	void ComFx(int ClientId, int Fx);
++	void ComBeer(int ClientId);
++	int ItemPrice(int ClientId, int Index);
++	bool ItemOwned(int ClientId, int Index);
++	int HeliSpeed(int ClientId);
++	void ItemLine(int ClientId, int Index, char *pBuf, int Size);
++	bool InShopHouse(vec2 Pos) const;
++	bool InTavern(vec2 Pos) const;
++	void Say(int BotId, int ClientId, const char *pText);
++	void TickNpcs();
++	void SnapMugs(int SnappingClient);
++
++	// ----- metro and helicopters (block_ride.cpp) -----
++	enum
++	{
++		NUM_STOPS = 4,
++	};
++	struct CMetro
++	{
++		bool m_Valid = false;
++		int m_Stop = 0; // where it stands, or left from
++		int m_Dest = -1; // moving there, -1 = standing
++		vec2 m_Pos;
++		std::vector<vec2> m_vPath;
++		float m_Travelled = 0.0f;
++		float m_Length = 0.0f;
++		int m_Rider = -1;
++		int m_Caller = -1;
++		int m_Home = -1; // goes back there after serving the caller
++		int m_Select = 0;
++		int m_IdleTick = 0; // since when the rider is sitting
++		bool m_Arrived = false;
++	};
++	CMetro m_Metro;
++
++	struct CHeli
++	{
++		bool m_Flying = false;
++		vec2 m_Pos;
++		vec2 m_Vel;
++		int m_Facing = 1;
++		int m_Grabbed = -1;
++		int m_GrabTick = 0;
++		int m_GrabBlockTick = 0;
++	};
++	CHeli m_aHelis[MAX_CLIENTS];
++
++	void InitRides();
++	void TickRides();
++	void TickMetro();
++	void TickHelis();
++	void SnapMetro(int SnappingClient);
++	void SnapHelis(int SnappingClient);
++	void DrawHeli(int SnappingClient, vec2 Pos, int Facing, bool Claw);
++	void BuildRoute(int From, int To);
++	vec2 PathPos(float Distance) const;
++	int StopAt(vec2 Pos) const;
++	int SnapLead(int ClientId) const;
++	void MetroDepart(int To);
++	void MetroUnboard();
++	void MetroBoard(class CCharacter *pChr);
++	void MetroCall(class CCharacter *pChr);
++	void LeaveHeli(int ClientId);
++	void ReleaseGrab(int ClientId);
++	void ForgetRides(int ClientId);
++	bool IsRiding(int ClientId) const; // metro, helicopter or in its claw
++	bool OnPad(vec2 Pos) const;
++	void ComMetro(int ClientId);
++	void ComHeli(int ClientId);
++
++	// ----- CTF and ninja arena (block_ctf.cpp) -----
++	enum
++	{
++		ZONE_NONE = 0,
++		ZONE_ARENA,
++		ZONE_CTF,
++		ZONE_NINJA,
++	};
++	struct CFlag
++	{
++		vec2 m_Home;
++		vec2 m_Pos;
++		vec2 m_Vel;
++		int m_Carrier = -1;
++		bool m_AtHome = true;
++		int m_DropTick = 0;
++	};
++	struct CShot
++	{
++		int m_Owner;
++		int m_Weapon;
++		vec2 m_Start;
++		vec2 m_Dir;
++		int m_StartTick;
++	};
++	struct CBeam
++	{
++		vec2 m_From, m_To;
++		int m_Tick;
++	};
++	bool m_HasZones = false;
++	CFlag m_aFlags[2]; // red, blue
++	int m_aTeam[MAX_CLIENTS] = {}; // 0 red, 1 blue
++	int m_aScore[2] = {};
++	bool m_CtfRunning = false;
++	std::vector<CShot> m_vShots;
++	std::vector<CBeam> m_vBeams;
++	std::map<class CPickup *, int> m_PickupTaken; // back at this tick
++
++	void InitZones();
++	bool InSpecial(vec2 Pos) const;
++	int ZoneOfPos(vec2 Pos) const;
++	int TeamCount(int Team) const;
++	void TickCtf();
++	void TickNinja();
++	void TickShots();
++	void TickFlags();
++	void CtfBroadcast();
++	void CtfStart();
++	void CtfStop(const char *pReason);
++	void CtfSpawn(class CCharacter *pChr);
++	void CtfDropFlag(int ClientId);
++	void CtfForget(int ClientId);
++	bool CtfFire(class CCharacter *pChr, vec2 Direction, int &ReloadTicks);
++	void CtfExplode(int Owner, vec2 Pos);
++	void CtfDamage(class CCharacter *pChr, vec2 Force, int Dmg, int From, int Weapon);
++	void CtfHurt(class CCharacter *pChr, int Dmg, int From, int Weapon);
++	void SnapCtf(int SnappingClient);
++	void SnapClock(int SnappingClient);
++	void ChatAll(int Zone, const char *pText);
++	bool EnterZone(int ClientId, int Zone);
++	void ComCtf(int ClientId);
++	void ComNinja(int ClientId);
++	void ComReady(int ClientId);
 +
 +	// ----- places -----
 +	struct CArena
@@ -1810,6 +3848,18 @@ index e26852b..c66aa5c 100644
  	void Forget(int ClientId);
  	void GivePoint(int Killer, int Victim);
  	void LoadPoints();
+diff --git a/src/game/server/player.cpp b/src/game/server/player.cpp
+index 23835f6..a59c6a7 100644
+--- a/src/game/server/player.cpp
++++ b/src/game/server/player.cpp
+@@ -368,6 +368,7 @@ void CPlayer::Snap(int SnappingClient)
+ 			// In older versions the SPECTATORS TEAM was also used if the own player is in PAUSE_PAUSED or if any player is in PAUSE_SPEC.
+ 			PlayerInfo.m_Team = (m_Paused != PAUSE_PAUSED || m_ClientId != SnappingClient) && m_Paused < PAUSE_SPEC ? m_Team : TEAM_SPECTATORS;
+ 		}
++		PlayerInfo.m_Team = GameServer()->m_pController->SnapPlayerTeam(SnappingClient, this, PlayerInfo.m_Team);
+ 		Server()->SnapNewItem(TranslatedId, PlayerInfo);
+ 	}
+ 	else
 diff --git a/src/game/server/player.h b/src/game/server/player.h
 index 6b04a54..34a0678 100644
 --- a/src/game/server/player.h
