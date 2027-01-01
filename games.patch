@@ -1,13 +1,14 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 2e49609..5505e50 100644
+index 2e49609..294f86f 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -3173,6 +3173,10 @@ if(SERVER)
+@@ -3173,6 +3173,11 @@ if(SERVER)
      gamecontroller.h
      gamemodes/ddnet.cpp
      gamemodes/ddnet.h
 +    gamemodes/block_bot.cpp
 +    gamemodes/block_ctf.cpp
++    gamemodes/block_npc.cpp
 +    gamemodes/block_ride.cpp
 +    gamemodes/block_shop.cpp
      gamemodes/mod.cpp
@@ -187,19 +188,22 @@ index f0b291f..c0a8986 100644
  MACRO_CONFIG_INT(SvTournamentMode, sv_tournament_mode, 0, 0, 1, CFGFLAG_SERVER, "Tournament mode. When enabled, players joins the server as spectator")
  MACRO_CONFIG_INT(SvSpamprotection, sv_spamprotection, 1, 0, 1, CFGFLAG_SERVER, "Spam protection for: team change, chat, skin change, emotes and votes")
 diff --git a/src/game/server/entities/character.cpp b/src/game/server/entities/character.cpp
-index f37c83e..0d7d008 100644
+index f37c83e..5cbec13 100644
 --- a/src/game/server/entities/character.cpp
 +++ b/src/game/server/entities/character.cpp
-@@ -289,7 +289,7 @@ void CCharacter::HandleJetpack()
+@@ -289,8 +289,10 @@ void CCharacter::HandleJetpack()
  	{
  		if(m_Core.m_Jetpack)
  		{
 -			float Strength = GetTuning(m_TuneZone)->m_JetpackStrength;
 +			float Strength = GameServer()->m_pController->ModifyJetpackStrength(this, GetTuning(m_TuneZone)->m_JetpackStrength);
++			const vec2 OldVel = m_Core.m_Vel;
  			TakeDamage(Direction * -1.0f * (Strength / 100.0f / 6.11f), 0, m_pPlayer->GetCid(), m_Core.m_ActiveWeapon);
++			GameServer()->m_pController->OnJetpackPush(this, OldVel);
  		}
  	}
-@@ -505,6 +505,17 @@ void CCharacter::FireWeapon()
+ 	}
+@@ -505,6 +507,17 @@ void CCharacter::FireWeapon()
  
  	vec2 ProjStartPos = m_Pos + Direction * GetProximityRadius() * 0.75f;
  
@@ -217,7 +221,7 @@ index f37c83e..0d7d008 100644
  	switch(m_Core.m_ActiveWeapon)
  	{
  	case WEAPON_HAMMER:
-@@ -825,6 +836,7 @@ void CCharacter::PreTick()
+@@ -825,6 +838,7 @@ void CCharacter::PreTick()
  	Antibot()->OnCharacterTick(m_pPlayer->GetCid());
  
  	m_Core.m_Input = m_Input;
@@ -225,7 +229,7 @@ index f37c83e..0d7d008 100644
  	m_Core.Tick(true, !g_Config.m_SvNoWeakHook);
  }
  
-@@ -1070,6 +1082,7 @@ bool CCharacter::TakeDamage(vec2 Force, int Dmg, int From, int Weapon)
+@@ -1070,6 +1084,7 @@ bool CCharacter::TakeDamage(vec2 Force, int Dmg, int From, int Weapon)
  
  	vec2 Temp = m_Core.m_Vel + Force;
  	m_Core.m_Vel = ClampVel(m_MoveRestrictions, Temp);
@@ -233,7 +237,7 @@ index f37c83e..0d7d008 100644
  
  	return true;
  }
-@@ -2632,3 +2645,17 @@ void CCharacter::SwapClients(int Client1, int Client2)
+@@ -2632,3 +2647,17 @@ void CCharacter::SwapClients(int Client1, int Client2)
  	const int HookedPlayer = m_Core.HookedPlayer();
  	m_Core.SetHookedPlayer(HookedPlayer == Client1 ? Client2 : (HookedPlayer == Client2 ? Client1 : HookedPlayer));
  }
@@ -392,10 +396,10 @@ index 8c18871..2d1e404 100644
  	Server()->SnapNewItem(0, GameInfoEx);
  
 diff --git a/src/game/server/gamecontroller.h b/src/game/server/gamecontroller.h
-index c6239d4..2e3272b 100644
+index c6239d4..57dd545 100644
 --- a/src/game/server/gamecontroller.h
 +++ b/src/game/server/gamecontroller.h
-@@ -202,6 +202,19 @@ public:
+@@ -202,6 +202,21 @@ public:
  	// false if the scoreboard shows points instead of race times
  	virtual bool ScoreIsTime() const { return true; }
  
@@ -406,6 +410,8 @@ index c6239d4..2e3272b 100644
 +	virtual bool OnPickupTick(class CPickup *pPickup) { return false; }
 +	virtual bool IsPickupHidden(class CPickup *pPickup, int SnappingClient) { return false; }
 +	virtual void OnTakeDamage(class CCharacter *pChr, int From, int Weapon) {}
++	// after the jetpack pushed a tee, OldVel is what it had before
++	virtual void OnJetpackPush(class CCharacter *pChr, vec2 OldVel) {}
 +	virtual void ModifyGameInfo(int SnappingClient, CNetObj_GameInfo &GameInfo, CNetObj_GameInfoEx &GameInfoEx) {}
 +	virtual int SnapPlayerTeam(int SnappingClient, class CPlayer *pPlayer, int Team) { return Team; }
 +	virtual void FilterCoreInput(class CCharacter *pChr, CNetObj_PlayerInput &Input) {}
@@ -1764,12 +1770,197 @@ index 0000000..bb2a0d0
 +		}
 +	}
 +}
+diff --git a/src/game/server/gamemodes/block_npc.cpp b/src/game/server/gamemodes/block_npc.cpp
+new file mode 100644
+index 0000000..a164471
+--- /dev/null
++++ b/src/game/server/gamemodes/block_npc.cpp
+@@ -0,0 +1,179 @@
++// What the shopkeepers say about the things one does in their place.
++#include "mod.h"
++
++#include <game/server/entities/character.h>
++#include <game/server/gamecontext.h>
++#include <game/server/player.h>
++
++#include <iterator>
++
++namespace
++{
++	constexpr float TILE = 32.0f;
++	constexpr int NPC_PAUSE = 5; // seconds between two remarks
++	constexpr int IDLE_SECONDS = 22;
++
++	struct CLines
++	{
++		const char *m_apText[4];
++		int m_Emoticon; // -1: none
++		int m_Repeat; // seconds until he notices the same thing again
++	};
++
++	// in the order of NPC_* and EVENT_*
++	const CLines gs_aaLines[3][12] = {
++		// the trader in the hut
++		{
++			{{"Уже уходишь? Киллы сами себя не потратят.", "Заходи ещё! Лавка никуда не убежит.", "Удачной охоты. Чем больше блоков, тем больше покупок.", "Эй, а купить?.."}, -1, 40},
++			{{"Стоишь, смотришь... Руками товар не трогать.", "Было дело, я сам блочил. Потом меня заблочили, и я открыл лавку.", "Крыша у меня крепкая, ни один фриз не протекает.", "Говорят, плащ прибавляет уверенности. Проверено на мне."}, EMOTICON_DOTDOT, 25},
++			{{"Не прыгай, половицы старые!", "Полегче, у меня товар на полках.", "Прыгучий покупатель - к прибыли.", "Лбом в крышу не ударься."}, EMOTICON_EXCLAMATION, 30},
++			{{"В лавке не стрелять!", "Эй, эй! Это приличное заведение.", "Целься на улице, тут всё бьётся.", "Патроны бесплатные, а нервы мои - нет."}, EMOTICON_SPLATTEE, 20},
++			{{"Ай! За что? Я же старый торгаш!", "Ударишь ещё раз - подниму цены. Шучу. Наверное.", "Молотком по продавцу? Это не скидка, это хулиганство.", "Ох! Моя спина..."}, EMOTICON_OOP, 8},
++			{{"И тебе того же!", "Красивые картинки. Киллы красивее.", "Понимаю. Сам иногда так чувствую.", "Это ты торгуешься?"}, EMOTICON_QUESTION, 20},
++			{{"Говори громче, я на одно ухо туговат.", "Интересно рассказываешь. А купишь что?", "Слухи? Люблю слухи. Механик наверху мне должен гайку.", "Угу, угу. Всё так, всё так."}, -1, 30},
++			{{"Отличный выбор! Сам бы взял, да киллов нет.", "Продано! Возврату не подлежит.", "Вот это покупатель! Всем бы так.", "Носи на здоровье и блочь на совесть."}, EMOTICON_HEARTS, 1},
++			{{"Киллов маловато. Иди поработай крюком.", "В долг не даю. Однажды дал, так он вышел с сервера.", "Заблочь ещё кого-нибудь и возвращайся.", "Пустые карманы я вижу издалека."}, EMOTICON_SORRY, 5},
++			{{"У тебя это уже есть. Память подводит?", "Два раза одно и то же не продаю.", "Уже твоё! Проверь карманы.", "Жадность - это хорошо, но не настолько."}, EMOTICON_QUESTION, 5},
++			{}, {},
++		},
++		// the mechanic
++		{
++			{{"Если что сломается - ты знаешь, где я.", "Метро внизу. Двери закрываются сами, шучу, дверей нет.", "Лети аккуратно!", "Стул я за тобой придержу."}, -1, 40},
++			{{"Сижу, паяю. Не обращай внимания.", "Это метро я собрал из четырёх лазеров и честного слова.", "Захват на вертолёте держит пять секунд. Дольше пружина не тянет.", "Третий уровень скорости - это уже почти ракета."}, EMOTICON_DOTDOT, 25},
++			{{"Осторожно, тут провода!", "От твоих прыжков у меня датчики скачут.", "Проверяешь гравитацию? Работает, я проверял.", "Прыгать будешь на площадке, а тут техника."}, EMOTICON_EXCLAMATION, 30},
++			{{"Не стреляй по приборам!", "Один выстрел в щиток - и метро встанет.", "Полигон этажом не здесь.", "Эй! Я это только вчера прикрутил."}, EMOTICON_SPLATTEE, 20},
++			{{"Эй! Я тебе не гвоздь!", "Молоток - инструмент, а не способ общения.", "Ещё раз - и твой вертолёт внезапно станет медленнее.", "Ой. Отвёртку выронил из-за тебя."}, EMOTICON_OOP, 8},
++			{{"Сигнал принят.", "Это какой-то новый протокол?", "Мой бот бы ответил красивее, но бот - это я.", "Зафиксировал. Занесу в журнал."}, EMOTICON_EYES, 20},
++			{{"Говори, я слушаю. Паяльник не слушает.", "Гарантия на всё - до первого фриза.", "Хм. Это можно автоматизировать.", "Если про баги - это не баги, это особенности."}, -1, 30},
++			{{"Собрано, проверено, выдано!", "Хорошая вещь. Инструкция в чате.", "Только не разбирай, там всё на изоленте.", "Приятно иметь дело с технически подкованным колобком."}, EMOTICON_HEARTS, 1},
++			{{"Запчасти нынче дорогие. Накопи ещё.", "Баланс не сходится. Нужно больше киллов.", "Кредит не предусмотрен прошивкой.", "Чуть-чуть не хватает. Блоки тебя ждут."}, EMOTICON_SORRY, 5},
++			{{"Уже установлено.", "Второй такой же не прикрутить.", "Это у тебя есть. Улучшать больше нечего.", "Дубликаты не выдаю."}, EMOTICON_QUESTION, 5},
++			{}, {},
++		},
++		// the barman
++		{
++			{{"Заходи ещё! Стойка скучает.", "На дорожку: не попадайся под крюк.", "Бывай! Кружку я помою.", "Метро подождёт, а пиво нет... но ладно."}, -1, 40},
++			{{"Тихо сегодня. Только ты да я.", "Знаешь, почему закусочная наверху? Чтобы блокеры не доползли.", "Стул за стойкой мой. Я за ним стою, так солиднее.", "Могу протереть кружку ещё раз. Уже семнадцатый."}, EMOTICON_ZZZ, 25},
++			{{"Эй, на танцы это не похоже, но давай!", "Не расплескай чужое пиво.", "После третьей кружки все так прыгают.", "Потолок не пробей, ремонт за твой счёт."}, EMOTICON_MUSIC, 30},
++			{{"Оружие оставляют у входа!", "В Beer не стреляют. Здесь пьют.", "Ещё выстрел - и налью тебе воды.", "Спокойно, ковбой!"}, EMOTICON_EXCLAMATION, 20},
++			{{"Ты чего, бармена бить?!", "Всё, тебе сегодня хватит.", "Ай! Я же тебе наливал!", "Драки - на арену: /ninjablock."}, EMOTICON_SUSHI, 8},
++			{{"Вот это настроение!", "Понимаю, брат, понимаю.", "За это надо выпить. /beer", "Хороший жест. Запишу в меню."}, EMOTICON_HEARTS, 20},
++			{{"Расскажи, бармены умеют слушать.", "Ага... и что он? Затащил во фриз?", "Всё между нами. Ну и всем сервером.", "Мудрые слова. Налить под них? /beer"}, -1, 30},
++			{}, {}, {},
++			{{"Держи. За то, чтобы тебя никто не затащил во фриз!", "Свежее, холодное, из дверных лазеров.", "За друзей и за чистые блоки!", "Пей не спеша, метро ещё ходит."}, EMOTICON_HEARTS, 1},
++			{{"Сначала эту допей.", "Кружка ещё полная, я всё вижу.", "Не гони, до дна ещё далеко.", "Две в одни руки не наливаю."}, EMOTICON_EYES, 5},
++		},
++	};
++}
++
++int CGameControllerMod::NpcBot(int Npc) const
++{
++	return Npc == NPC_SELLER ? m_SellerId : (Npc == NPC_DEALER ? m_DealerId : m_BarmanId);
++}
++
++// whose place this tee is in, -1 for nobody's
++int CGameControllerMod::NpcAt(CCharacter *pChr) const
++{
++	const int ClientId = pChr->GetPlayer()->GetCid();
++	if(IsRiding(ClientId) || m_aClients[ClientId].m_Zone != ZONE_NONE)
++		return -1;
++	if(InShopHouse(pChr->m_Pos))
++		return NPC_DEALER;
++	if(InTavern(pChr->m_Pos))
++		return NPC_BARMAN;
++	if(m_SellerId >= 0 && distance(pChr->m_Pos, m_SellerPos) <= (m_aClients[ClientId].m_aInside[NPC_SELLER] ? 7 : 5) * TILE)
++		return NPC_SELLER;
++	return -1;
++}
++
++void CGameControllerMod::NpcSay(int Npc, int ClientId, int Event)
++{
++	static_assert((int)NUM_NPCS == (int)std::size(gs_aaLines) && (int)NUM_NPC_EVENTS == (int)std::size(gs_aaLines[0]));
++	const int Bot = NpcBot(Npc);
++	const CLines &Lines = gs_aaLines[Npc][Event];
++	if(Bot < 0 || !Lines.m_apText[0])
++		return;
++	CClient &Client = m_aClients[ClientId];
++	const int Now = Server()->Tick();
++	// answers to buying and drinking always come, small talk has pauses
++	const bool Answer = Event >= EVENT_BOUGHT;
++	if(!Answer && (Now - Client.m_aNpcTick[Npc] < NPC_PAUSE * Server()->TickSpeed() || Now < Client.m_aEventTick[Event]))
++		return;
++	Client.m_aNpcTick[Npc] = Now;
++	Client.m_aEventTick[Event] = Now + Lines.m_Repeat * Server()->TickSpeed();
++	Client.m_IdleLineTick = Now;
++	Say(Bot, ClientId, Lines.m_apText[Client.m_aEventCount[Npc][Event]++ % 4]);
++	if(Lines.m_Emoticon >= 0)
++		GameServer()->SendEmoticon(Bot, Lines.m_Emoticon, -1);
++}
++
++// a shot, or a hammer that may have hit him
++void CGameControllerMod::NpcOnFire(CCharacter *pChr)
++{
++	const int ClientId = pChr->GetPlayer()->GetCid();
++	if(!IsHumanTee(ClientId))
++		return;
++	const int Npc = NpcAt(pChr);
++	if(Npc < 0)
++		return;
++	if(pChr->GetActiveWeapon() != WEAPON_HAMMER)
++	{
++		NpcSay(Npc, ClientId, EVENT_SHOOT);
++		return;
++	}
++	CCharacter *pNpc = NpcBot(Npc) >= 0 ? GameServer()->GetPlayerChar(NpcBot(Npc)) : nullptr;
++	if(pNpc && distance(pChr->m_Pos, pNpc->m_Pos) < 2 * TILE)
++		NpcSay(Npc, ClientId, EVENT_HIT);
++}
++
++void CGameControllerMod::TickNpcTalk()
++{
++	const int Now = Server()->Tick();
++	for(int Id = 0; Id < MAX_CLIENTS; Id++)
++	{
++		CCharacter *pChr = GameServer()->GetPlayerChar(Id);
++		CPlayer *pPlayer = GameServer()->m_apPlayers[Id];
++		if(!pChr || !pPlayer || !IsHumanTee(Id))
++			continue;
++		CClient &Client = m_aClients[Id];
++		const int Npc = NpcAt(pChr);
++
++		for(int Other = 0; Other < NUM_NPCS; Other++)
++		{
++			if(Client.m_aInside[Other] && Other != Npc)
++			{
++				// running past does not get a goodbye
++				if(Now - Client.m_InsideTick > 3 * Server()->TickSpeed())
++					NpcSay(Other, Id, EVENT_LEAVE);
++				Client.m_aInside[Other] = false;
++			}
++		}
++
++		const bool Jumped = Client.m_RawJump && !Client.m_NpcJump;
++		const bool Emoted = Client.m_SeenEmote != -1 && pPlayer->m_LastEmote != Client.m_SeenEmote;
++		const bool Chatted = Client.m_SeenChat != -1 && pPlayer->m_LastChat != Client.m_SeenChat;
++		Client.m_NpcJump = Client.m_RawJump;
++		Client.m_SeenEmote = pPlayer->m_LastEmote;
++		Client.m_SeenChat = pPlayer->m_LastChat;
++		if(Npc < 0)
++			continue;
++		if(!Client.m_aInside[Npc])
++		{
++			Client.m_aInside[Npc] = true;
++			Client.m_InsideTick = Now;
++			Client.m_IdleLineTick = Now;
++			// the greeting comes first
++			Client.m_aNpcTick[Npc] = Now;
++			continue;
++		}
++
++		if(Emoted)
++			NpcSay(Npc, Id, EVENT_EMOTE);
++		else if(Chatted)
++			NpcSay(Npc, Id, EVENT_CHAT);
++		else if(Jumped)
++			NpcSay(Npc, Id, EVENT_JUMP);
++		else if(Now - Client.m_IdleLineTick > IDLE_SECONDS * Server()->TickSpeed())
++			NpcSay(Npc, Id, EVENT_IDLE);
++	}
++}
 diff --git a/src/game/server/gamemodes/block_ride.cpp b/src/game/server/gamemodes/block_ride.cpp
 new file mode 100644
-index 0000000..4d2a3d2
+index 0000000..f462f54
 --- /dev/null
 +++ b/src/game/server/gamemodes/block_ride.cpp
-@@ -0,0 +1,655 @@
+@@ -0,0 +1,661 @@
 +// Block mode: the flying metro and the helicopters. Only lasers and the tee itself, no new graphics.
 +#include "mod.h"
 +
@@ -1876,6 +2067,12 @@ index 0000000..4d2a3d2
 +	if(InTavern(Pos))
 +		return 3;
 +	return -1;
++}
++
++bool CGameControllerMod::NearStop(vec2 Pos) const
++{
++	const int Stop = StopAt(Pos);
++	return Stop >= 0 && (distance(Pos, gs_aStops[Stop]) < 4 * TILE || distance(Pos, gs_aExits[Stop]) < 4 * TILE);
 +}
 +
 +// how many ticks the own tee runs ahead of what the server sends
@@ -2427,10 +2624,10 @@ index 0000000..4d2a3d2
 +}
 diff --git a/src/game/server/gamemodes/block_shop.cpp b/src/game/server/gamemodes/block_shop.cpp
 new file mode 100644
-index 0000000..75894a3
+index 0000000..b621c55
 --- /dev/null
 +++ b/src/game/server/gamemodes/block_shop.cpp
-@@ -0,0 +1,977 @@
+@@ -0,0 +1,989 @@
 +// Block mode: the shop, the things it sells and the two maps places they need.
 +#include "mod.h"
 +
@@ -2459,11 +2656,10 @@ index 0000000..75894a3
 +	// console commands outlive the controller, so they go through this pointer
 +	CGameControllerMod *gs_pBlock = nullptr;
 +
-+	const char *const gs_apItemNames[] = {"Портальная пушка", "Суперджетпак", "Телепорт", "Эффекты", "Вертолёт", "Скорость вертолёта", "Захват"};
-+	const char *const gs_apItemKeys[] = {"portal", "jet", "warp", "fx", "heli", "speed", "claw"};
-+	const int gs_aPrices[] = {30, 40, 70, 15, 60, 20, 50}; // speed: 20, 40, 60
-+	constexpr int WARP_COOLDOWN = 10; // seconds
-+	constexpr float WARP_RANGE = 20 * 32.0f;
++	const char *const gs_apItemNames[] = {"Портальная пушка", "Суперджетпак", "Плащ", "Эффекты", "Вертолёт", "Скорость вертолёта", "Захват"};
++	const char *const gs_apItemKeys[] = {"portal", "jet", "cape", "fx", "heli", "speed", "claw"};
++	constexpr float JET_MAX_SPEED = 60.0f;
++	const int gs_aPrices[] = {30, 40, 25, 15, 60, 20, 50}; // speed: 20, 40, 60
 +
 +	constexpr float TILE = 32.0f;
 +	constexpr float PORTAL_RANGE = 1600.0f;
@@ -2568,8 +2764,9 @@ index 0000000..75894a3
 +	if(m_aClients[ClientId].m_Zone == ZONE_CTF)
 +		return CtfFire(pChr, Direction, ReloadTicks);
 +	// a hammer near a metro stop calls the cabin
-+	if(m_Metro.m_Valid && pChr->GetActiveWeapon() == WEAPON_HAMMER && IsHumanTee(ClientId) && StopAt(pChr->m_Pos) >= 0)
++	if(m_Metro.m_Valid && pChr->GetActiveWeapon() == WEAPON_HAMMER && IsHumanTee(ClientId) && NearStop(pChr->m_Pos))
 +		MetroCall(pChr);
++	NpcOnFire(pChr);
 +	if(!PortalGunActive(pChr))
 +		return false;
 +	PlacePortal(pChr, 0, pChr->LatestTarget());
@@ -2630,6 +2827,18 @@ index 0000000..75894a3
 +		Params.m_HookFireSpeed = 0.0f;
 +		Params.m_PlayerCollision = 0.0f;
 +	}
++}
++
++// The velocity ramp of the game slows sideways movement down the faster a tee is,
++// without a limit the super jetpack ends up pushing it into standing still.
++void CGameControllerMod::OnJetpackPush(CCharacter *pChr, vec2 OldVel)
++{
++	if(!SuperJetActive(pChr))
++		return;
++	const vec2 Vel = pChr->Core()->m_Vel;
++	const float Limit = std::max(length(OldVel), JET_MAX_SPEED);
++	if(length(Vel) > Limit)
++		pChr->SetRawVelocity(normalize(Vel) * Limit);
 +}
 +
 +float CGameControllerMod::ModifyJetpackStrength(CCharacter *pChr, float Strength)
@@ -2868,6 +3077,7 @@ index 0000000..75894a3
 +	TickPortals();
 +	TickSeller();
 +	TickNpcs();
++	TickNpcTalk();
 +}
 +
 +// ---------------------------------------------------------------- advanced seller and barman
@@ -2907,7 +3117,7 @@ index 0000000..75894a3
 +		return HeliSpeed(ClientId) >= MAX_HELI_SPEED;
 +	if(Index == 6)
 +		return HasItem(ClientId, ITEM_CLAW);
-+	return HasItem(ClientId, 1 << Index);
++	return HasItem(ClientId, Index == 2 ? (int)ITEM_CAPE : 1 << Index);
 +}
 +
 +int CGameControllerMod::ItemPrice(int ClientId, int Index)
@@ -2957,7 +3167,7 @@ index 0000000..75894a3
 +		CClient &Client = m_aClients[Id];
 +		const bool Second = Server()->Tick() % Server()->TickSpeed() == 0;
 +
-+		const bool Shop = InShopHouse(pChr->m_Pos);
++		const bool Shop = InShopHouse(pChr->m_Pos) && !IsRiding(Id);
 +		if(Shop && !Client.m_InShop && Server()->Tick() - Client.m_ShopTick > 20 * Server()->TickSpeed())
 +		{
 +			Client.m_ShopTick = Server()->Tick();
@@ -2978,7 +3188,7 @@ index 0000000..75894a3
 +			GameServer()->SendBroadcast(aBuf, Id);
 +		}
 +
-+		const bool Tavern = InTavern(pChr->m_Pos);
++		const bool Tavern = InTavern(pChr->m_Pos) && !IsRiding(Id);
 +		if(Tavern && !Client.m_InTavern && Server()->Tick() - Client.m_BarTick > 20 * Server()->TickSpeed())
 +		{
 +			Client.m_BarTick = Server()->Tick();
@@ -3004,12 +3214,15 @@ index 0000000..75894a3
 +	}
 +	CClient &Client = m_aClients[ClientId];
 +	if(Client.m_MugTick > Server()->Tick())
++	{
++		NpcSay(NPC_BARMAN, ClientId, EVENT_BEER_AGAIN);
 +		return;
++	}
 +	Client.m_MugTick = Server()->Tick() + 30 * Server()->TickSpeed();
 +	pChr->SetEmote(EMOTE_HAPPY, Client.m_MugTick);
 +	GameServer()->SendEmoticon(ClientId, EMOTICON_HEARTS, -1);
 +	GameServer()->CreateSound(pChr->m_Pos, SOUND_PICKUP_HEALTH);
-+	Say(m_BarmanId, ClientId, "Держи. За то, чтобы тебя никто не затащил во фриз!");
++	NpcSay(NPC_BARMAN, ClientId, EVENT_BEER);
 +}
 +
 +// a mug of door lasers beside the head
@@ -3105,7 +3318,28 @@ index 0000000..75894a3
 +	for(int Id = 0; Id < MAX_CLIENTS; Id++)
 +	{
 +		CCharacter *pChr = GameServer()->GetPlayerChar(Id);
-+		if(!pChr || !IsHumanTee(Id) || !HasItem(Id, ITEM_FX) || !pChr->CanSnapCharacter(SnappingClient))
++		if(!pChr || !IsHumanTee(Id) || !pChr->CanSnapCharacter(SnappingClient))
++			continue;
++		if(HasItem(Id, ITEM_CAPE) && !m_aClients[Id].m_CapeOff)
++		{
++			const vec2 Vel = pChr->Core()->m_Vel;
++			const vec2 Body = pChr->m_Pos + (Id == SnappingClient ? Vel * (float)SnapLead(Id) : vec2(0, 0));
++			const float Speed = std::min(length(Vel), 20.0f);
++			const float Back = pChr->LatestTarget().x >= 0.0f ? -1.0f : 1.0f;
++			// hangs down when standing, streams behind when moving
++			const vec2 Dir = normalize(vec2(-Vel.x * 0.25f + Back * 0.5f, 1.0f - std::min(std::abs(Vel.x) / 14.0f, 0.85f) - std::clamp(Vel.y / 14.0f, -0.5f, 1.5f)));
++			const vec2 Side = vec2(-Dir.y, Dir.x);
++			const float Wave = std::sin(Time * (5.0f + Speed * 0.5f)) * (3.0f + Speed * 0.3f);
++			const vec2 Neck = Body + vec2(Back * 6.0f, -8.0f);
++			const vec2 Left = Neck + Dir * 42.0f + Side * (16.0f + Wave);
++			const vec2 Right = Neck + Dir * 42.0f - Side * (16.0f - Wave);
++			const vec2 Middle = Neck + Dir * 50.0f + Side * Wave;
++			SnapLine(SnappingClient, Neck, Left, LASERTYPE_SHOTGUN);
++			SnapLine(SnappingClient, Left, Middle, LASERTYPE_SHOTGUN);
++			SnapLine(SnappingClient, Middle, Right, LASERTYPE_SHOTGUN);
++			SnapLine(SnappingClient, Right, Neck, LASERTYPE_SHOTGUN);
++		}
++		if(!HasItem(Id, ITEM_FX))
 +			continue;
 +		const int Fx = m_Profiles[Server()->ClientName(Id)].m_Fx;
 +		const vec2 Pos = pChr->m_Pos;
@@ -3163,7 +3397,7 @@ index 0000000..75894a3
 +	BLOCK_COMMAND("shop", "", "What the seller sells", ComShop(Id));
 +	BLOCK_COMMAND("buy", "r[item]", "Buy an item near the seller", ComBuy(Id, pResult->GetString(0)));
 +	BLOCK_COMMAND("portal", "", "Switch the pistol between portal gun and normal gun", ComPortal(Id));
-+	BLOCK_COMMAND("warp", "", "Teleport to where you aim (bind r \"say /warp\")", ComWarp(Id));
++	BLOCK_COMMAND("cape", "", "Take the cape off or put it on", ComCape(Id));
 +	BLOCK_COMMAND("metro", "", "Call the flying metro at a stop, or get in", ComMetro(Id));
 +	BLOCK_COMMAND("heli", "", "Get into your helicopter on the pad, or out of it", ComHeli(Id));
 +	BLOCK_COMMAND("beer", "", "A mug in the Beer tavern", ComBeer(Id));
@@ -3230,6 +3464,7 @@ index 0000000..75894a3
 +	if(ItemOwned(ClientId, Item))
 +	{
 +		GameServer()->SendChatTarget(ClientId, "Это у тебя уже есть.");
++		NpcSay(AtDealer ? NPC_DEALER : NPC_SELLER, ClientId, EVENT_OWNED);
 +		return;
 +	}
 +	char aBuf[256];
@@ -3238,6 +3473,7 @@ index 0000000..75894a3
 +	{
 +		str_format(aBuf, sizeof(aBuf), "Не хватает киллов: нужно %d, у тебя %d.", Price, Balance(ClientId));
 +		GameServer()->SendChatTarget(ClientId, aBuf);
++		NpcSay(AtDealer ? NPC_DEALER : NPC_SELLER, ClientId, EVENT_POOR);
 +		return;
 +	}
 +
@@ -3246,13 +3482,13 @@ index 0000000..75894a3
 +	if(Item == 5)
 +		Profile.m_Items += 1 << HELI_SPEED_SHIFT;
 +	else
-+		Profile.m_Items |= Item == 6 ? (int)ITEM_CLAW : 1 << Item;
++		Profile.m_Items |= Item == 6 ? (int)ITEM_CLAW : (Item == 2 ? (int)ITEM_CAPE : 1 << Item);
 +	SaveProfiles();
 +
 +	static const char *const s_apHow[] = {
 +		"Возьми пистолет: левая кнопка - синий портал, правая - оранжевый. /portal вернёт обычный пистолет.",
 +		"Возьми пистолет и зажми огонь. С порталами сначала переключись: /portal.",
-+		"Наведись и напиши /warp. Удобнее: в консоли F1 введи  bind r \"say /warp\"",
++		"Плащ уже на тебе и развевается на ходу. /cape - снять или надеть.",
 +		"Выбирай: /fx 1 крылья, /fx 2 огни, /fx 3 шлейф, /fx 0 выключить.",
 +		"Садись в метро и езжай на площадку. Там /heli.",
 +		"Вертолёт стал быстрее.",
@@ -3261,6 +3497,7 @@ index 0000000..75894a3
 +	GameServer()->SendChatTarget(ClientId, aBuf);
 +	GameServer()->CreateSound(pChr->m_Pos, SOUND_PICKUP_GRENADE);
 +	GameServer()->CreatePlayerSpawn(pChr->m_Pos);
++	NpcSay(AtDealer ? NPC_DEALER : NPC_SELLER, ClientId, EVENT_BOUGHT);
 +	if(Item < NUM_BASIC_ITEMS)
 +		pChr->GiveWeapon(WEAPON_GUN);
 +}
@@ -3279,48 +3516,14 @@ index 0000000..75894a3
 +	GameServer()->SendChatTarget(ClientId, Client.m_PortalMode ? "Пистолет: портальная пушка." : "Пистолет: обычный (и джетпак, если куплен).");
 +}
 +
-+void CGameControllerMod::ComWarp(int ClientId)
++void CGameControllerMod::ComCape(int ClientId)
 +{
-+	CCharacter *pChr = GameServer()->GetPlayerChar(ClientId);
-+	CPlayer *pPlayer = GameServer()->m_apPlayers[ClientId];
-+	if(!HasItem(ClientId, ITEM_WARP))
++	if(!HasItem(ClientId, ITEM_CAPE))
 +	{
-+		GameServer()->SendChatTarget(ClientId, "Сначала купи телепорт: /shop.");
++		GameServer()->SendChatTarget(ClientId, "Плаща пока нет: /buy 3.");
 +		return;
 +	}
-+	if(!pChr || !PowersAllowed(pChr) || pPlayer->IsPaused())
-+		return;
-+	const int Wait = m_aClients[ClientId].m_WarpTick + WARP_COOLDOWN * Server()->TickSpeed() - Server()->Tick();
-+	if(Wait > 0)
-+	{
-+		char aBuf[64];
-+		str_format(aBuf, sizeof(aBuf), "Телепорт перезаряжается: %d с.", Wait / Server()->TickSpeed() + 1);
-+		GameServer()->SendBroadcast(aBuf, ClientId);
-+		return;
-+	}
-+	// no escaping a block
-+	if(pChr->m_FreezeTime || pChr->Core()->m_DeepFrozen || !pChr->Core()->m_AttachedPlayers.empty())
-+	{
-+		GameServer()->SendChatTarget(ClientId, "Нельзя телепортироваться во фризе или пока тебя держат хуком.");
-+		return;
-+	}
-+	const vec2 Target = vec2(pChr->Core()->m_Input.m_TargetX, pChr->Core()->m_Input.m_TargetY);
-+	vec2 Pos = pPlayer->m_CameraInfo.ConvertTargetToWorld(pChr->m_Pos, Target);
-+	// farther than the range: as far as it reaches
-+	if(distance(pChr->m_Pos, Pos) > WARP_RANGE)
-+		Pos = pChr->m_Pos + normalize(Pos - pChr->m_Pos) * WARP_RANGE;
-+	CCollision *pCollision = GameServer()->Collision();
-+	if(InSpecial(Pos) || Pos.x < 0 || Pos.y < 0 || Pos.x >= pCollision->GetWidth() * TILE || Pos.y >= pCollision->GetHeight() * TILE || pCollision->TestBox(Pos, CCharacterCore::PhysicalSizeVec2()))
-+	{
-+		GameServer()->CreateSound(pChr->m_Pos, SOUND_WEAPON_NOAMMO, CClientMask().set(ClientId));
-+		return;
-+	}
-+	m_aClients[ClientId].m_WarpTick = Server()->Tick();
-+	GameServer()->CreateDeath(pChr->m_Pos, ClientId);
-+	pChr->ResetHook();
-+	GameServer()->Teleport(pChr, Pos);
-+	pChr->ResetVelocity();
-+	GameServer()->CreatePlayerSpawn(Pos);
++	m_aClients[ClientId].m_CapeOff = !m_aClients[ClientId].m_CapeOff;
 +}
 +
 +void CGameControllerMod::ComArena(int ClientId)
@@ -3390,6 +3593,12 @@ index 0000000..75894a3
 +		Profile.m_Spent = str_toint(pLine);
 +		Profile.m_Items = str_toint(pItems + 1);
 +		Profile.m_Fx = std::clamp(str_toint(pFx + 1), 0, NUM_FX - 1);
++		// the teleport is gone: whoever had it gets the kills back
++		if(Profile.m_Items & ITEM_WARP)
++		{
++			Profile.m_Items &= ~ITEM_WARP;
++			Profile.m_Spent = std::max(Profile.m_Spent - 70, 0);
++		}
 +		m_Profiles[pName + 1] = Profile;
 +	}
 +}
@@ -3409,7 +3618,7 @@ index 0000000..75894a3
 +	io_close(File);
 +}
 diff --git a/src/game/server/gamemodes/mod.cpp b/src/game/server/gamemodes/mod.cpp
-index 066eb46..54c8666 100644
+index 066eb46..2bf414f 100644
 --- a/src/game/server/gamemodes/mod.cpp
 +++ b/src/game/server/gamemodes/mod.cpp
 @@ -20,9 +20,18 @@ CGameControllerMod::CGameControllerMod(class CGameContext *pGameServer) :
@@ -3455,7 +3664,7 @@ index 066eb46..54c8666 100644
  	if(Killer >= 0)
  		GivePoint(Killer, Victim);
  	return CGameControllerDDNet::OnCharacterDeath(pVictim, pKiller, Weapon);
-@@ -77,8 +95,27 @@ int CGameControllerMod::OnCharacterDeath(CCharacter *pVictim, CPlayer *pKiller,
+@@ -77,8 +95,38 @@ int CGameControllerMod::OnCharacterDeath(CCharacter *pVictim, CPlayer *pKiller,
  
  void CGameControllerMod::OnCharacterSpawn(CCharacter *pChr)
  {
@@ -3481,10 +3690,21 @@ index 066eb46..54c8666 100644
 +		GameServer()->Teleport(pChr, m_Arena.m_PlayerSpawn);
 +	else if(m_aClients[ClientId].m_Zone == ZONE_CTF)
 +		CtfSpawn(pChr);
++}
++
++void CGameControllerMod::DoTeamChange(CPlayer *pPlayer, int Team, bool DoChatMsg)
++{
++	const int ClientId = pPlayer->GetCid();
++	CGameControllerDDNet::DoTeamChange(pPlayer, Team, DoChatMsg);
++	if(Team != TEAM_SPECTATORS)
++		return;
++	ForgetRides(ClientId);
++	CtfForget(ClientId);
++	m_aClients[ClientId].m_Zone = ZONE_NONE;
  }
  
  void CGameControllerMod::OnPlayerDisconnect(CPlayer *pPlayer, const char *pReason)
-@@ -93,12 +130,24 @@ void CGameControllerMod::OnReset()
+@@ -93,12 +141,24 @@ void CGameControllerMod::OnReset()
  {
  	for(CBlockState &State : m_aState)
  		State = CBlockState();
@@ -3509,7 +3729,7 @@ index 066eb46..54c8666 100644
  	m_aState[ClientId] = CBlockState();
  	for(CBlockState &State : m_aState)
  	{
-@@ -148,6 +197,8 @@ void CGameControllerMod::SavePoints()
+@@ -148,6 +208,8 @@ void CGameControllerMod::SavePoints()
  		return;
  	for(const auto &[Name, Points] : m_Points)
  	{
@@ -3519,10 +3739,10 @@ index 066eb46..54c8666 100644
  		str_format(aBuf, sizeof(aBuf), "%d %s", Points, Name.c_str());
  		io_write(File, aBuf, str_length(aBuf));
 diff --git a/src/game/server/gamemodes/mod.h b/src/game/server/gamemodes/mod.h
-index e26852b..534a1a8 100644
+index e26852b..f80bba8 100644
 --- a/src/game/server/gamemodes/mod.h
 +++ b/src/game/server/gamemodes/mod.h
-@@ -3,18 +3,37 @@
+@@ -3,23 +3,44 @@
  
  #include "ddnet.h"
  
@@ -3556,11 +3776,18 @@ index e26852b..534a1a8 100644
 +	void FilterCoreInput(class CCharacter *pChr, CNetObj_PlayerInput &Input) override;
 +	void ModifyTuning(int ClientId, class CTuningParams &Params) override;
 +	float ModifyJetpackStrength(class CCharacter *pChr, float Strength) override;
++	void OnJetpackPush(class CCharacter *pChr, vec2 OldVel) override;
 +
  	void Tick() override;
  	void OnReset() override;
  	int OnCharacterDeath(class CCharacter *pVictim, class CPlayer *pKiller, int Weapon) override;
-@@ -39,6 +58,287 @@ private:
+ 	void OnCharacterSpawn(class CCharacter *pChr) override;
+ 	void OnPlayerDisconnect(class CPlayer *pPlayer, const char *pReason) override;
++	void DoTeamChange(class CPlayer *pPlayer, int Team, bool DoChatMsg) override;
+ 
+ 	int SnapPlayerScore(int SnappingClient, CPlayer *pPlayer) override;
+ 	CFinishTime SnapPlayerTime(int SnappingClient, CPlayer *pPlayer) override { return CFinishTime::Unset(); }
+@@ -39,6 +60,328 @@ private:
  	// by nickname, so points survive reconnects, map changes and restarts
  	std::map<std::string, int> m_Points;
  
@@ -3569,7 +3796,7 @@ index e26852b..534a1a8 100644
 +	{
 +		ITEM_PORTAL = 1 << 0,
 +		ITEM_JET = 1 << 1,
-+		ITEM_WARP = 1 << 2,
++		ITEM_WARP = 1 << 2, // not sold any more, refunded on load
 +		ITEM_FX = 1 << 3,
 +		// only the advanced seller has these
 +		ITEM_HELI = 1 << 4,
@@ -3577,6 +3804,7 @@ index e26852b..534a1a8 100644
 +		// two more bits: speed level of the helicopter, 0 to 3
 +		HELI_SPEED_SHIFT = 6,
 +		HELI_SPEED_MASK = 3 << 6,
++		ITEM_CAPE = 1 << 8, // third place in the shop
 +	};
 +	static constexpr int NUM_ITEMS = 7;
 +	static constexpr int NUM_BASIC_ITEMS = 4; // also sold by the first seller
@@ -3601,6 +3829,30 @@ index e26852b..534a1a8 100644
 +		vec2 m_Normal; // zero for a portal hanging in the air
 +	};
 +
++	// ----- what the shopkeepers say (block_npc.cpp) -----
++	enum
++	{
++		NPC_SELLER = 0,
++		NPC_DEALER,
++		NPC_BARMAN,
++		NUM_NPCS,
++	};
++	enum
++	{
++		EVENT_LEAVE = 0,
++		EVENT_IDLE,
++		EVENT_JUMP,
++		EVENT_SHOOT,
++		EVENT_HIT,
++		EVENT_EMOTE,
++		EVENT_CHAT,
++		EVENT_BOUGHT,
++		EVENT_POOR,
++		EVENT_OWNED,
++		EVENT_BEER,
++		EVENT_BEER_AGAIN,
++		NUM_NPC_EVENTS,
++	};
 +	struct CClient
 +	{
 +		CPortal m_aPortal[2];
@@ -3629,7 +3881,17 @@ index e26852b..534a1a8 100644
 +		int m_ShopTick = -100000;
 +		bool m_GaveJet = false;
 +		int m_TuneKey = 0;
-+		int m_WarpTick = -100000;
++		bool m_CapeOff = false;
++		// what the shopkeepers notice
++		bool m_aInside[NUM_NPCS] = {};
++		int m_InsideTick = 0; // since when in a shopkeeper's place
++		int m_IdleLineTick = 0;
++		int m_aNpcTick[NUM_NPCS] = {-100000, -100000, -100000};
++		int m_aEventTick[NUM_NPC_EVENTS] = {};
++		int m_aEventCount[NUM_NPCS][NUM_NPC_EVENTS] = {};
++		int m_SeenEmote = -1;
++		int m_SeenChat = -1;
++		bool m_NpcJump = false;
 +		bool m_NearSeller = false;
 +		int m_GreetTick = -100000;
 +		vec2 m_aTrail[TRAIL_LENGTH];
@@ -3667,7 +3929,12 @@ index e26852b..534a1a8 100644
 +	void ComShop(int ClientId);
 +	void ComBuy(int ClientId, const char *pItem);
 +	void ComPortal(int ClientId);
-+	void ComWarp(int ClientId);
++	void ComCape(int ClientId);
++	int NpcAt(class CCharacter *pChr) const;
++	int NpcBot(int Npc) const;
++	void NpcSay(int Npc, int ClientId, int Event);
++	void NpcOnFire(class CCharacter *pChr);
++	void TickNpcTalk();
 +	void ComArena(int ClientId);
 +	void ComLeave(int ClientId);
 +	void ComFx(int ClientId, int Fx);
@@ -3727,6 +3994,7 @@ index e26852b..534a1a8 100644
 +	void BuildRoute(int From, int To);
 +	vec2 PathPos(float Distance) const;
 +	int StopAt(vec2 Pos) const;
++	bool NearStop(vec2 Pos) const;
 +	int SnapLead(int ClientId) const;
 +	void MetroDepart(int To);
 +	void MetroUnboard();
